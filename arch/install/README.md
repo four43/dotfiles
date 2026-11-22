@@ -34,6 +34,9 @@ The script will:
 3. `dd` the ISO to the USB.
 4. **Offer a sidecar partition.** Say yes — it creates an ext4 partition labeled `ARCHSCRIPTS` after the ISO and copies `install-arch.sh`, `configure-chroot.sh`, `configure-user.sh`, and `files/` into it. This is how the scripts ride along to the target machine without needing network on the live ISO.
 5. **Optionally copy SSH keys** into a `ssh/` directory on the sidecar. Useful for cloning private repos from the live ISO.
+6. **Offer live-boot SSH** (asked before the sidecar step). Say yes and the script adds a small `CIDATA` partition. The live ISO already runs `sshd` and `cloud-init`. At boot, cloud-init reads `CIDATA` and installs `files/smiller.pub` as root's `authorized_keys`, makes `sshd` listen on 22 and 289, turns off password auth, and mounts the sidecar read-only at `/root/archscripts`.
+
+The script also checks the mirror and warns when the ISO in `~/Downloads` isn't the latest release.
 
 You can skip the sidecar and instead `git clone` this repo from inside the live ISO, but the sidecar approach is faster and works without network during install.
 
@@ -47,6 +50,14 @@ You can skip the sidecar and instead `git clone` this repo from inside the live 
 2. Boot to the firmware boot menu (commonly F12 / F10 / Esc, motherboard-dependent) and pick the USB.
 3. UEFI mode only — `install-arch.sh` will refuse to run on a BIOS-booted system.
 4. You'll land at a `root@archiso ~ #` prompt.
+
+If you enabled live-boot SSH, you can skip the console once the box has network. The host keys change on every boot, so skip the known_hosts check:
+
+```sh
+ssh -p 289 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@<host-or-ip>
+```
+
+Port 289 is the same port the installed system uses, so an existing router forward reaches the live ISO too.
 
 If you need WiFi before the install:
 

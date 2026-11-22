@@ -109,6 +109,15 @@ info "Looking for an Arch ISO in $ISO_CACHE_DIR ..."
 ISO_PATH=$(find_local_iso || true)
 if [[ -n "$ISO_PATH" ]]; then
 	info "Found: $ISO_PATH"
+	LATEST_NAME=$(curl -fsSL --max-time 10 "$ARCH_MIRROR/" 2>/dev/null |
+		grep -oE 'archlinux-[0-9.]+-x86_64\.iso' | head -n1 || true)
+	if [[ -z "$LATEST_NAME" ]]; then
+		warn "Could not check the mirror for a newer ISO (offline?)."
+	elif [[ "$(basename "$ISO_PATH")" != "$LATEST_NAME" ]]; then
+		warn "Local ISO is out of date — latest is $LATEST_NAME."
+	else
+		info "Local ISO is the latest release."
+	fi
 	if ! prompt_confirm "Use this ISO?"; then
 		ISO_PATH=$(download_iso)
 	fi
@@ -206,36 +215,59 @@ done < <(lsblk -ln -o NAME "$DEV_PATH")
 
 # ---------- Sidecar partition ----------
 
-if prompt_confirm "Add a sidecar partition with install scripts (and optionally SSH keys)?"; then
-	# The Arch hybrid ISO ends up as an MBR (msdos) partition table after dd, so
-	# sgdisk is the wrong tool here — use parted, which works with both MBR/GPT.
-	# Find the last used sector across all existing partitions and start the
-	# sidecar one MiB-aligned sector after it, running to the end of the disk.
-	LAST_END_SECTOR=$(parted -sm "$DEV_PATH" unit s print 2>/dev/null |
+# The Arch hybrid ISO ends up as an MBR (msdos) partition table after dd, so
+# sgdisk is the wrong tool here — use parted, which works with both MBR/GPT.
+
+# First MiB-aligned sector after the last existing partition.
+next_free_sector() {
+	local last_end
+	last_end=$(parted -sm "$DEV_PATH" unit s print 2>/dev/null |
 		awk -F: '/^[0-9]+:/ { gsub(/s/, "", $3); if ($3 + 0 > max) max = $3 + 0 }
 		         END { print max + 0 }')
-	[[ "$LAST_END_SECTOR" -gt 0 ]] || error "Could not determine end of existing partitions."
+	[[ "$last_end" -gt 0 ]] || error "Could not determine end of existing partitions."
+	echo $(( ((last_end + 1) + 2047) / 2048 * 2048 ))
+}
 
-	START_SECTOR=$(( ((LAST_END_SECTOR + 1) + 2047) / 2048 * 2048 ))
-	DISK_SECTORS=$(blockdev --getsz "$DEV_PATH")
-	END_SECTOR=$(( DISK_SECTORS - 34 ))   # leave room for a GPT backup if present
-	[[ "$END_SECTOR" -gt "$START_SECTOR" ]] || error "No trailing free space for sidecar."
-
-	BEFORE_PARTS=$(lsblk -ln -o NAME "$DEV_PATH" | tail -n +2 | sort)
-
-	info "Creating sidecar partition (ext4, label ARCHSCRIPTS) at sectors ${START_SECTOR}-${END_SECTOR}..."
-	parted -s "$DEV_PATH" mkpart primary ext4 "${START_SECTOR}s" "${END_SECTOR}s" ||
+# add_partition START END FSTYPE-HINT -> prints the new partition's /dev path
+add_partition() {
+	local start="$1" end="$2" fs="$3" before after part
+	[[ "$end" -gt "$start" ]] || error "No trailing free space for a new partition."
+	before=$(lsblk -ln -o NAME "$DEV_PATH" | tail -n +2 | sort)
+	parted -s "$DEV_PATH" mkpart primary "$fs" "${start}s" "${end}s" >&2 ||
 		error "parted mkpart failed."
 	partprobe "$DEV_PATH" 2>/dev/null || true
 	sleep 2
+	after=$(lsblk -ln -o NAME "$DEV_PATH" | tail -n +2 | sort)
+	part=$(comm -13 <(echo "$before") <(echo "$after") | head -n1)
+	[[ -n "$part" && -b "/dev/$part" ]] || error "Could not identify newly-created partition."
+	echo "/dev/$part"
+}
 
-	AFTER_PARTS=$(lsblk -ln -o NAME "$DEV_PATH" | tail -n +2 | sort)
-	SIDECAR_PART=$(comm -13 <(echo "$BEFORE_PARTS") <(echo "$AFTER_PARTS") | head -n1)
-	if [[ -z "$SIDECAR_PART" ]]; then
-		error "Could not identify newly-created sidecar partition."
+DISK_SECTORS=$(blockdev --getsz "$DEV_PATH")
+DISK_END=$(( DISK_SECTORS - 34 ))   # leave room for a GPT backup if present
+
+# Live-boot SSH: the Arch ISO already enables sshd and cloud-init, but root has
+# no password and no keys, so nobody can log in remotely. A tiny iso9660
+# partition labeled CIDATA is picked up by cloud-init's NoCloud datasource at
+# boot and installs our public key for root. Reserve space for it at the end.
+CIDATA_SECTORS=$(( 16 * 2048 ))   # 16 MiB
+ENABLE_LIVE_SSH=false
+SSH_PUBKEY_FILE="$SCRIPT_DIR/files/smiller.pub"
+if prompt_confirm "Enable SSH into the live ISO on boot (root, key-only, ports 22 + 289)?"; then
+	if [[ ! -f "$SSH_PUBKEY_FILE" ]]; then
+		SSH_PUBKEY_FILE=$(prompt "Public key file for root login:")
+		SSH_PUBKEY_FILE="${SSH_PUBKEY_FILE/#\~/$REAL_HOME}"
 	fi
-	SIDECAR_PATH="/dev/$SIDECAR_PART"
-	[[ -b "$SIDECAR_PATH" ]] || error "Sidecar partition $SIDECAR_PATH not found."
+	[[ -f "$SSH_PUBKEY_FILE" ]] || error "Public key not found: $SSH_PUBKEY_FILE"
+	command -v bsdtar >/dev/null 2>&1 || error "Required tool not found: bsdtar (libarchive)"
+	ENABLE_LIVE_SSH=true
+	DISK_END=$(( DISK_END - CIDATA_SECTORS ))
+fi
+
+if prompt_confirm "Add a sidecar partition with install scripts (and optionally SSH keys)?"; then
+	START_SECTOR=$(next_free_sector)
+	info "Creating sidecar partition (ext4, label ARCHSCRIPTS) at sectors ${START_SECTOR}-${DISK_END}..."
+	SIDECAR_PATH=$(add_partition "$START_SECTOR" "$DISK_END" ext4)
 
 	mkfs.ext4 -F -L ARCHSCRIPTS "$SIDECAR_PATH" >/dev/null
 
@@ -301,6 +333,56 @@ if prompt_confirm "Add a sidecar partition with install scripts (and optionally 
 	umount "$MOUNT_POINT"
 	rmdir "$MOUNT_POINT"
 	MOUNT_POINT=""
+fi
+
+# ---------- Live-boot SSH (cloud-init NoCloud seed) ----------
+
+if [[ "$ENABLE_LIVE_SSH" == true ]]; then
+	CIDATA_DIR=$(mktemp -d -t cidata.XXXXXX)
+	CIDATA_IMG=$(mktemp -t cidata.XXXXXX.iso)
+	PUBKEY=$(head -n1 "$SSH_PUBKEY_FILE")
+
+	cat >"$CIDATA_DIR/meta-data" <<-EOF
+		instance-id: archiso-live-usb
+		local-hostname: archiso
+	EOF
+
+	# 05- sorts before the ISO's 10-archiso.conf; sshd keeps the first value it
+	# reads, so this turns password auth off. Port lines accumulate (22 + 289),
+	# so the existing port-289 forward reaches the live ISO too.
+	cat >"$CIDATA_DIR/user-data" <<-EOF
+		#cloud-config
+		disable_root: false
+		write_files:
+		  - path: /root/.ssh/authorized_keys
+		    permissions: '0600'
+		    content: |
+		      ${PUBKEY}
+		  - path: /etc/ssh/sshd_config.d/05-live-usb.conf
+		    content: |
+		      Port 22
+		      Port 289
+		      PasswordAuthentication no
+		      PermitRootLogin prohibit-password
+		runcmd:
+		  - [systemctl, restart, sshd]
+		  - mkdir -p /root/archscripts && mount -o ro /dev/disk/by-label/ARCHSCRIPTS /root/archscripts || true
+	EOF
+
+	# Rock Ridge (on by default) keeps the lowercase user-data/meta-data names.
+	bsdtar -C "$CIDATA_DIR" -cf "$CIDATA_IMG" --format iso9660 \
+		--options 'iso9660:volume-id=CIDATA' meta-data user-data
+
+	START_SECTOR=$(next_free_sector)
+	END_SECTOR=$(( DISK_SECTORS - 34 ))
+	info "Creating CIDATA partition (cloud-init seed) at sectors ${START_SECTOR}-${END_SECTOR}..."
+	CIDATA_PATH=$(add_partition "$START_SECTOR" "$END_SECTOR" ext2)
+	dd if="$CIDATA_IMG" of="$CIDATA_PATH" bs=1M conv=fsync status=none
+	rm -rf "$CIDATA_DIR" "$CIDATA_IMG"
+
+	blkid -o export "$CIDATA_PATH" | grep -qx 'LABEL=CIDATA' ||
+		error "CIDATA partition label check failed on $CIDATA_PATH."
+	info "Live SSH enabled for key: $(awk '{print $NF}' <<<"$PUBKEY")"
 fi
 
 sync
