@@ -60,7 +60,7 @@ REAL_HOME=$(getent passwd "$REAL_USER" | cut -d: -f6)
 [[ -d "$REAL_HOME" ]] || error "Could not resolve home directory for user $REAL_USER"
 ISO_CACHE_DIR="${REAL_HOME}/Downloads"
 
-for tool in lsblk parted blockdev mkfs.ext4 dd curl partprobe findmnt awk; do
+for tool in lsblk sfdisk blockdev mkfs.ext4 dd curl partprobe findmnt awk; do
 	command -v "$tool" >/dev/null 2>&1 || error "Required tool not found: $tool"
 done
 
@@ -215,32 +215,46 @@ done < <(lsblk -ln -o NAME "$DEV_PATH")
 
 # ---------- Sidecar partition ----------
 
-# The Arch hybrid ISO ends up as an MBR (msdos) partition table after dd, so
-# sgdisk is the wrong tool here — use parted, which works with both MBR/GPT.
+# The Arch hybrid ISO ends up as an MBR (msdos) partition table after dd. Slot 1
+# is a type-0 ("Empty") entry covering the ISO data: parted treats that slot as
+# free and would overwrite it, while the kernel still exposes it as sdX1. Use
+# sfdisk --append, which takes the next truly unused slot, and find the new
+# partition by its start sector rather than by diffing device names.
+
+# Prints "<node> <start> <size>" for each partition in the table.
+list_partitions() {
+	sfdisk -d "$DEV_PATH" 2>/dev/null |
+		awk -F'[:,]' '/ : start=/ {
+			node=$1; gsub(/ /, "", node); start=""; size=""
+			for (i = 2; i <= NF; i++) {
+				if ($i ~ /start=/) { start=$i; sub(/.*=/, "", start) }
+				if ($i ~ /size=/)  { size=$i;  sub(/.*=/, "", size) }
+			}
+			print node, start + 0, size + 0
+		}'
+}
 
 # First MiB-aligned sector after the last existing partition.
 next_free_sector() {
 	local last_end
-	last_end=$(parted -sm "$DEV_PATH" unit s print 2>/dev/null |
-		awk -F: '/^[0-9]+:/ { gsub(/s/, "", $3); if ($3 + 0 > max) max = $3 + 0 }
-		         END { print max + 0 }')
+	last_end=$(list_partitions | awk '{ e = $2 + $3 - 1; if (e > max) max = e } END { print max + 0 }')
 	[[ "$last_end" -gt 0 ]] || error "Could not determine end of existing partitions."
 	echo $(( ((last_end + 1) + 2047) / 2048 * 2048 ))
 }
 
-# add_partition START END FSTYPE-HINT -> prints the new partition's /dev path
+# add_partition START END -> prints the new partition's /dev path
 add_partition() {
-	local start="$1" end="$2" fs="$3" before after part
+	local start="$1" end="$2" part
 	[[ "$end" -gt "$start" ]] || error "No trailing free space for a new partition."
-	before=$(lsblk -ln -o NAME "$DEV_PATH" | tail -n +2 | sort)
-	parted -s "$DEV_PATH" mkpart primary "$fs" "${start}s" "${end}s" >&2 ||
-		error "parted mkpart failed."
+	echo "start=${start}, size=$(( end - start + 1 )), type=83" |
+		sfdisk --append --wipe never --wipe-partitions never -q "$DEV_PATH" >&2 ||
+		error "sfdisk --append failed."
 	partprobe "$DEV_PATH" 2>/dev/null || true
-	sleep 2
-	after=$(lsblk -ln -o NAME "$DEV_PATH" | tail -n +2 | sort)
-	part=$(comm -13 <(echo "$before") <(echo "$after") | head -n1)
-	[[ -n "$part" && -b "/dev/$part" ]] || error "Could not identify newly-created partition."
-	echo "/dev/$part"
+	udevadm settle 2>/dev/null || sleep 2
+	part=$(list_partitions | awk -v s="$start" '$2 == s { print $1; exit }')
+	[[ -n "$part" ]] || error "New partition starting at sector $start not found in the table."
+	[[ -b "$part" ]] || error "Kernel did not create $part (try replugging the drive)."
+	echo "$part"
 }
 
 DISK_SECTORS=$(blockdev --getsz "$DEV_PATH")
@@ -267,7 +281,7 @@ fi
 if prompt_confirm "Add a sidecar partition with install scripts (and optionally SSH keys)?"; then
 	START_SECTOR=$(next_free_sector)
 	info "Creating sidecar partition (ext4, label ARCHSCRIPTS) at sectors ${START_SECTOR}-${DISK_END}..."
-	SIDECAR_PATH=$(add_partition "$START_SECTOR" "$DISK_END" ext4)
+	SIDECAR_PATH=$(add_partition "$START_SECTOR" "$DISK_END")
 
 	mkfs.ext4 -F -L ARCHSCRIPTS "$SIDECAR_PATH" >/dev/null
 
@@ -376,7 +390,7 @@ if [[ "$ENABLE_LIVE_SSH" == true ]]; then
 	START_SECTOR=$(next_free_sector)
 	END_SECTOR=$(( DISK_SECTORS - 34 ))
 	info "Creating CIDATA partition (cloud-init seed) at sectors ${START_SECTOR}-${END_SECTOR}..."
-	CIDATA_PATH=$(add_partition "$START_SECTOR" "$END_SECTOR" ext2)
+	CIDATA_PATH=$(add_partition "$START_SECTOR" "$END_SECTOR")
 	dd if="$CIDATA_IMG" of="$CIDATA_PATH" bs=1M conv=fsync status=none
 	rm -rf "$CIDATA_DIR" "$CIDATA_IMG"
 
