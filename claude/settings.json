@@ -99,7 +99,7 @@
     ],
     "defaultMode": "auto"
   },
-  "model": "opus[1m]",
+  "model": "opus",
   "skillOverrides": {
     "coding-python": "off",
     "confluence": "off",
@@ -240,7 +240,7 @@
     "slack@claude-plugins-official": false,
     "superpowers@claude-plugins-official": true,
     "xwe-infra-engineer@xwe-ai-skills": true,
-    "xwe-project-manager@xwe-ai-skills": false,
+    "xwe-project-manager@xwe-ai-skills": true,
     "xwe-software-engineer@xwe-ai-skills": true,
     "xweather-branding@xwe-ai-skills": true,
     "xweather@xwe-ai-skills": true,
@@ -391,5 +391,7 @@
       "**Org-specific CLIs**: `jira`, `confluence` (Vaisala Atlassian CLIs), `remote-dev` (AWS EC2 dev-container host manager), `grib2-table`, `tfdocs`, `bbox` — all shipped from this repo's `xwe_ai_tools/`",
       "routine under this repo's `util/` prefix: `./util/test`, `./util/lint`, `./util/build-marketplace` are the project's sanctioned wrappers over pytest/ruff/mypy"
     ]
-  }
+  },
+  "skipDangerousModePermissionPrompt": true,
+  "attribution": { "commit": "", "pr": "", "sessionUrl": false }
 }
