@@ -212,9 +212,6 @@ services:
     environment:
       - GIT_SSH_COMMAND=/host/home/git-ssh-key-rotation.sh
     volumes:
-      # Claude
-      - ~/.claude:/host/home/.claude:rw
-      - ~/.claude.json:/host/home/.claude.json:rw
       # SSH Key for XWE Meta containers
       - ~/.ssh/xwe-meta-sshd.pub:/opt/sshd/xwe-meta-sshd.pub:ro
       - ~/.dotfiles/git/git-ssh-key-rotation.sh:/host/home/git-ssh-key-rotation.sh:ro
@@ -261,9 +258,6 @@ services:
       - ~/.aws/config-ro:/root/.aws/config:ro
       - ~/.aws/sso:/root/.aws/sso:rw
       - ~/.ssh/config:/host/home/.ssh/config:ro
-      # Claude
-      - ~/.claude:/host/home/.claude:rw
-      - ~/.claude.json:/host/home/.claude.json:rw
       # Atlassian CLIs: credentials live in these config files, not env vars.
       # Compose `environment:` values are visible via `docker inspect`; a
       # read-only mount is not. post-create.sh links these into
