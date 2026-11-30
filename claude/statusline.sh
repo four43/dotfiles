@@ -48,6 +48,7 @@ eval "$(echo "$input" | jq -r '
     @sh "cache_create=\(.context_window.current_usage.cache_creation_input_tokens // 0)",
     @sh "cache_read=\(.context_window.current_usage.cache_read_input_tokens // 0)",
     @sh "cwd=\(.cwd // "")",
+    @sh "effort_level=\(.effort.level // "")",
     @sh "five_hour_pct=\(.rate_limits.five_hour.used_percentage // "")",
     @sh "five_hour_reset=\(.rate_limits.five_hour.resets_at // "")",
     @sh "seven_day_pct=\(.rate_limits.seven_day.used_percentage // "")",
@@ -67,9 +68,12 @@ fi
 model_name="${model_name%% (*}"
 
 # Reasoning effort (low < medium < high < xhigh < max)
+# Prefer the live value Claude Code passes on stdin (reflects /effort and
+# per-model modelSettings overrides); fall back to env/settings.
 claude_config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-effort_level=""
-if [ -n "$CLAUDE_CODE_EFFORT_LEVEL" ]; then
+if [ -n "$effort_level" ]; then
+    :
+elif [ -n "$CLAUDE_CODE_EFFORT_LEVEL" ]; then
     effort_level="$CLAUDE_CODE_EFFORT_LEVEL"
 elif [ -f "$claude_config_dir/settings.json" ]; then
     effort_val=$(jq -r '.effortLevel // empty' "$claude_config_dir/settings.json" 2>/dev/null)
