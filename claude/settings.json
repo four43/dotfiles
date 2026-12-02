@@ -5,6 +5,11 @@
     "PLAYWRIGHT_MCP_BROWSER": "chromium",
     "PLAYWRIGHT_MCP_EXECUTABLE_PATH": "/usr/bin/chromium"
   },
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
   "permissions": {
     "allow": [
       "Bash(./util/lint:*)",
@@ -263,7 +268,13 @@
     }
   },
   "effortLevel": "xhigh",
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "medium"
+    }
+  },
   "tui": "default",
+  "skipDangerousModePermissionPrompt": true,
   "theme": "dark-ansi",
   "preferredNotifChannel": "terminal_bell",
   "autoMode": {
@@ -391,7 +402,5 @@
       "**Org-specific CLIs**: `jira`, `confluence` (Vaisala Atlassian CLIs), `remote-dev` (AWS EC2 dev-container host manager), `grib2-table`, `tfdocs`, `bbox` — all shipped from this repo's `xwe_ai_tools/`",
       "routine under this repo's `util/` prefix: `./util/test`, `./util/lint`, `./util/build-marketplace` are the project's sanctioned wrappers over pytest/ruff/mypy"
     ]
-  },
-  "skipDangerousModePermissionPrompt": true,
-  "attribution": { "commit": "", "pr": "", "sessionUrl": false }
+  }
 }
