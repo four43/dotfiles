@@ -115,6 +115,7 @@ h1 { font-family: var(--display); font-weight: 600; font-size: 26px; letter-spac
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const MODELS = window.GLB_MODELS?.groups ?? []; // written by scripts/showcase.mjs into models.js
@@ -163,7 +164,7 @@ function resize() {
 }
 new ResizeObserver(resize).observe(stageEl); resize();
 
-const loader = new GLTFLoader();
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder); // files from optimize.mjs --meshopt
 const toggles = { marks: document.getElementById('t-marks'), bones: document.getElementById('t-bones'), spin: document.getElementById('t-spin'), uv: document.getElementById('t-uv') };
 for (const b of Object.values(toggles)) b.addEventListener('click', () => { b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') === 'true' ? 'false' : 'true'); syncHelpers(); });
 const on = k => toggles[k].getAttribute('aria-pressed') === 'true';

@@ -5,9 +5,12 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
+import { MeshoptDecoder, MeshoptEncoder } from 'meshoptimizer';
 
 export { THREE };
-export const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
+await MeshoptDecoder.ready; await MeshoptEncoder.ready;
+// reads (and writes) EXT_meshopt_compression files made by optimize.mjs --meshopt
+export const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder, 'meshopt.encoder': MeshoptEncoder });
 export const NAME = /^[A-Za-z0-9_-]+$/;
 export const f2 = v => (Math.abs(v) < 5e-4 ? 0 : +v.toFixed(3));
 export const v3 = a => `(${a.map(f2).join(', ')})`;
@@ -72,6 +75,7 @@ export const hex = f => '#' + new THREE.Color().setRGB(f[0], f[1], f[2]).getHexS
 export async function loadThree(file) {
   const doc = await io.read(file);
   for (const t of doc.getRoot().listTextures()) t.dispose();
+  for (const e of doc.getRoot().listExtensionsUsed()) if (e.extensionName === 'EXT_meshopt_compression') e.dispose(); // already decoded on read
   const glb = await io.writeBinary(doc);
   const gltf = await new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength), '');
   gltf.scene.updateMatrixWorld(true);
@@ -171,4 +175,90 @@ export function zFight(doc, { tol = 0.001 } = {}) {
     rec.area += Math.min(t.area, u.area);
   }
   return [...pairs.values()].sort((x, y) => y.area - x.area);
+}
+
+/**
+ * Mesh-quality metrics for one primitive in WORLD space:
+ *  slivers  'cap' triangles with a corner over `capDeg` (three nearly collinear points) on a CURVED surface: what
+ *           booleans leave on cut lines; their shading sparkles. Caps inside flat faces and long thin 'needles' along
+ *           sparse loft panels shade fine and are not counted
+ *  tj       T-junctions: a vertex lying inside another triangle's open edge (hairline cracks; found from open edges)
+ *  seams    edges whose two ends both have normals differing by `seamMin`-`seamMax` degrees: a visible shading LINE on a
+ *           surface meant to be smooth (a real crease differs by more; identical normals and isolated points don't count)
+ *  area, tris  for density
+ */
+export function meshQuality(prim, M, { capDeg = 177, seamMin = 2, seamMax = 15 } = {}) {
+  const out = { tris: 0, area: 0, slivers: 0, tj: 0, seams: 0 };
+  if (prim.getMode() !== 4) return out;
+  const pos = prim.getAttribute('POSITION'), nrm = prim.getAttribute('NORMAL'), idx = prim.getIndices();
+  const count = idx ? idx.getCount() : pos.getCount(), at = i => (idx ? idx.getScalar(i) : i);
+  const P = [], N3 = new THREE.Matrix3().getNormalMatrix(M);
+  for (let i = 0; i < pos.getCount(); i++) P.push(new THREE.Vector3().fromArray(pos.getElement(i, [])).applyMatrix4(M));
+  const q = v => `${Math.round(v.x * 1e4)},${Math.round(v.y * 1e4)},${Math.round(v.z * 1e4)}`; // 0.1 mm weld
+  const weld = new Map(), wid = P.map(p => { const k = q(p); if (!weld.has(k)) weld.set(k, weld.size); return weld.get(k); });
+  const edges = new Map(), cos = Math.cos(capDeg * Math.PI / 180);
+  for (let t = 0; t + 2 < count; t += 3) {
+    const ids = [at(t), at(t + 1), at(t + 2)], [a, b, c] = ids.map(i => P[i]);
+    const area = b.clone().sub(a).cross(c.clone().sub(a)).length() / 2;
+    out.tris++; out.area += area;
+    // a cap inside a flat face (loft end caps fan across collinear points) shades fine: count it only where the
+    // vertex normals differ, i.e. on a curved surface, where its unstable plane sparkles
+    const curved = nrm && !(() => { const [n0, n1, n2] = ids.map(i => nrm.getElement(i, [])), d = (x, y) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2]; return d(n0, n1) > 0.9999 && d(n0, n2) > 0.9999; })();
+    if (curved && area > 1e-12) for (const [o, u, v] of [[a, b, c], [b, c, a], [c, a, b]]) {
+      const e1 = u.clone().sub(o).normalize(), e2 = v.clone().sub(o).normalize();
+      if (e1.dot(e2) < cos) { out.slivers++; break; }
+    }
+    for (let k = 0; k < 3; k++) {
+      const x = wid[ids[k]], y = wid[ids[(k + 1) % 3]]; if (x === y) continue;
+      const key = x < y ? `${x}_${y}` : `${y}_${x}`;
+      const e = edges.get(key); if (e) e.n++; else edges.set(key, { n: 1, a: ids[k], b: ids[(k + 1) % 3] });
+    }
+  }
+  // T-junctions: an open edge with another open edge's endpoint strictly inside it
+  const open = [...edges.values()].filter(e => e.n === 1);
+  if (open.length && open.length < 20000) {
+    const ends = [...new Set(open.flatMap(e => [e.a, e.b]).map(i => wid[i]))].map(w => P[wid.indexOf(w)]);
+    for (const e of open) {
+      const A = P[e.a], B = P[e.b], AB = B.clone().sub(A), L2 = AB.lengthSq(); if (L2 < 1e-12) continue;
+      for (const v of ends) {
+        const t = v.clone().sub(A).dot(AB) / L2; if (t <= 1e-4 || t >= 1 - 1e-4) continue;
+        if (A.clone().addScaledVector(AB, t).distanceToSquared(v) < 1e-8) { out.tj++; break; }
+      }
+    }
+  }
+  // shading seams: an edge shared by two triangles whose vertex normals on either side differ by seamMin..seamMax
+  // degrees AND by more than the two faces actually bend there. A bevel edge or a deliberate crease bends as much as
+  // its normals split; a seam on a smooth surface splits while the surface stays flat. Faceted meshes are skipped.
+  if (nrm) {
+    const N = i => new THREE.Vector3().fromArray(nrm.getElement(i, [])).applyMatrix3(N3).normalize();
+    let facet = 0, corners = 0;
+    const faceN = [];
+    for (let t = 0; t + 2 < count; t += 3) {
+      const [a, b, c] = [at(t), at(t + 1), at(t + 2)], f = P[b].clone().sub(P[a]).cross(P[c].clone().sub(P[a])).normalize();
+      faceN.push(f);
+      for (const i of [a, b, c]) { corners++; if (N(i).dot(f) > 0.9995) facet++; }
+    }
+    if (facet < 0.95 * corners) {
+      const sides = new Map(); // welded edge -> [{ tri, ends: { weldedId: vertexIndex } }]
+      for (let t = 0, k = 0; t + 2 < count; t += 3, k++) {
+        const ids = [at(t), at(t + 1), at(t + 2)];
+        for (let e = 0; e < 3; e++) {
+          const i = ids[e], j = ids[(e + 1) % 3], x = wid[i], y = wid[j]; if (x === y) continue;
+          const key = x < y ? `${x}_${y}` : `${y}_${x}`;
+          (sides.get(key) ?? sides.set(key, []).get(key)).push({ tri: k, ends: { [x]: i, [y]: j } });
+        }
+      }
+      const deg = d => Math.acos(Math.min(1, Math.max(-1, d))) * 180 / Math.PI;
+      for (const [key, ss] of sides) { // usually 2 triangles; pieces merged with their cut faces give 4: test every pair
+        let seam = false;
+        for (let p = 0; p < ss.length && !seam; p++) for (let q = p + 1; q < ss.length; q++) {
+          const bend = deg(faceN[ss[p].tri].dot(faceN[ss[q].tri]));
+          const split = Math.max(...key.split('_').map(w => deg(N(ss[p].ends[w]).dot(N(ss[q].ends[w])))));
+          if (split >= seamMin && split <= seamMax && split > bend + 1) { seam = true; break; }
+        }
+        if (seam) out.seams++;
+      }
+    }
+  }
+  return out;
 }

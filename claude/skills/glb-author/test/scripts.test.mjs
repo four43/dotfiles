@@ -171,3 +171,84 @@ test('look --tile renders bigger tiles', async () => {
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.ok(PNG.sync.read(fs.readFileSync(out)).width >= 700);
 });
+
+test('Manifold: csg, split and paint give closed, vertex-coloured, single-material parts with clean seams', async () => {
+  const { model, fp } = await import(path.join(SKILL, 'scripts', 'kit.mjs'));
+  const m = model('mf');
+  const s = await m.forma(`body = sphere(1, segs=32) | scale(0.6, 1.6, 0.5) | move${fp(0, 0.5, 0)} | smooth(angle=50)\nband = box(2, 0.5, 2, at=${fp(0, 0.5, 0.3)})`);
+  const painted = await m.paint(s.body, [{ region: s.band, color: '#c8281e' }], { base: '#f4c20d' });
+  assert.ok(painted.attributes.color && painted.index, 'paint returns indexed geometry with vertex colours');
+  m.part('hull', painted, { anchor: 'world' });
+  const holed = await m.csg(m.box(1, 1, 1), 'subtract', m.cyl(0.3, 0.3, 2, 16), { smooth: 0 });
+  m.part('holed', holed, { world: [2, 0.5, 0], anchor: 'none' });
+  const { inside, outside } = await m.split(m.box(1, 1, 1), m.box(2, 2, 2).translate(1, 0, 0));
+  assert.ok(inside && outside);
+  await assert.rejects(m.csg(m.box(1, 1, 1), 'xor', m.box(1, 1, 1)), /must be subtract \| intersect \| union/);
+  const out = path.join(tmp, 'mf.glb'); await m.write(out);
+  const r = run('validate.mjs', out);
+  assert.equal(r.status, 0, r.stdout);
+  assert.doesNotMatch(r.stdout, /SLIVER|T_JUNCTION|SHADING_SEAM|Z_FIGHT|OPEN_SHELL/);
+  const { readDoc } = await import(path.join(SKILL, 'scripts', 'lib.mjs'));
+  const doc = await readDoc(out);
+  assert.equal(doc.getRoot().listMaterials().length, 1, 'vertex-coloured parts share one white material');
+  assert.ok(doc.getRoot().listMeshes()[0].listPrimitives()[0].getAttribute('COLOR_0'));
+});
+
+test('quality checks: shading seam from separately-shaded pieces, T-junction, and none on m.combine', async () => {
+  const { model, THREE } = await import(path.join(SKILL, 'scripts', 'kit.mjs'));
+  const { mergeGeometries } = await import(path.join(SKILL, 'node_modules/three/examples/jsm/utils/BufferGeometryUtils.js'));
+  const m = model('q');
+  const ball = m.sphere(1, 24, 16);
+  const { inside, outside } = await m.split(ball, m.box(3, 3, 3).translate(1.5, 0, 0)); // each half gets its own normals
+  const seamy = mergeGeometries([inside, outside]); seamy.userData.ownNormals = true;
+  m.part('seamy', seamy, { world: [0, 1, 0], anchor: 'none' });
+  m.part('combined', m.combine([{ geo: inside, color: '#ff0000' }, { geo: outside, color: '#0000ff' }]), { world: [3, 1, 0], anchor: 'none' });
+  // a flat sheet with a T-junction: vertex (1,1) sits on the big triangle's long edge
+  const tj = new THREE.BufferGeometry();
+  tj.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 2, 0, 0, 0, 2, 0, 2, 0, 0, 2, 2, 0, 1, 1, 0, 1, 1, 0, 2, 2, 0, 0, 2, 0], 3));
+  tj.computeVertexNormals();
+  m.part('tj', tj, { world: [6, 0, 0], anchor: 'none', doubleSided: true });
+  const out = path.join(tmp, 'q.glb'); await m.write(out);
+  const r = run('validate.mjs', out).stdout;
+  assert.match(r, /\[SHADING_SEAM\] seamy/);
+  assert.doesNotMatch(r, /\[SHADING_SEAM\] combined/);
+  assert.match(r, /\[T_JUNCTION\] tj: 1 /);
+});
+
+test('optimize.mjs --join --meshopt keeps sockets, pivots and loop clips; --simplify makes an LOD', () => {
+  const src = path.join(tmp, 'bushplane.glb'), out = path.join(tmp, 'bush-opt.glb'), lod = path.join(tmp, 'bush-lod.glb');
+  let r = run('optimize.mjs', src, out, '--join', '--meshopt');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const [, before, after] = r.stdout.match(/draw calls (\d+) -> (\d+)/);
+  assert.ok(+after < +before, r.stdout);
+  r = run('validate.mjs', out);
+  assert.equal(r.status, 0, r.stdout);
+  const ins = run('inspect.mjs', out).stdout;
+  for (const n of ['Socket_Pilot', 'Socket_Exhaust', 'elevator_hinge', 'rudder_hinge', 'prop']) assert.match(ins, new RegExp(n));
+  r = run('optimize.mjs', src, lod, '--simplify', '0.5');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const [, t0, t1] = r.stdout.match(/tris (\d+) -> (\d+)/);
+  assert.ok(+t1 < +t0, r.stdout);
+  assert.equal(run('look.mjs', out, '--view', '34', '--out', path.join(tmp, 'opt.png')).status, 0, 'look reads meshopt files');
+});
+
+test('collide.mjs splits a concave part into several convex hulls (CoACD)', { skip: !fs.existsSync(path.join(SKILL, '.venv', 'bin', 'python')) && 'no .venv (see SKILL.md setup)' }, async () => {
+  const { model } = await import(path.join(SKILL, 'scripts', 'kit.mjs'));
+  const m = model('bracket');
+  // a U: one solid with a slot cut out of it, so no single convex hull fits it
+  const u = await m.csg(m.box(1.2, 0.8, 0.3), 'subtract', m.box(0.6, 0.8, 0.5).translate(0, 0.3, 0), { smooth: 0 });
+  m.group('part_bracket');
+  m.part('bracket_body', u, { parent: 'part_bracket', anchor: 'none' });
+  const glb = path.join(tmp, 'bracket.glb'); await m.write(glb);
+  const out = path.join(tmp, 'bracket.hulls.json'), prev = path.join(tmp, 'bracket-hulls.glb');
+  const cols = path.join(tmp, 'bracket.col.glb');
+  const r = run('collide.mjs', glb, '--threshold', '0.03', '--out', out, '--preview', prev, '--col-nodes', cols);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const hulls = JSON.parse(fs.readFileSync(out, 'utf8')).part_bracket;
+  assert.ok(hulls.length >= 3, `a U needs at least 3 hulls, got ${hulls.length}`);
+  assert.ok(hulls.every(h => h.length % 3 === 0 && h.length / 3 <= 64));
+  assert.ok(fs.statSync(prev).size > 1000);
+  // lion-hawk convention: col-hull-* leaves under the part's mesh (the bake's parts are mesh nodes)
+  const ins = run('inspect.mjs', cols).stdout;
+  assert.equal((ins.match(/- col-hull-part_bracket-\d+ \[mesh\]/g) ?? []).length, hulls.length, ins);
+});

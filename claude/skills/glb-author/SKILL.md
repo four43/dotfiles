@@ -22,6 +22,12 @@ Writing code that runs is easy. What goes wrong is spatial: floating or misalign
 cd "$SKILL" && [ -d node_modules ] || npm install
 ```
 
+For collision hulls (`collide.mjs`, optional), a Python venv with CoACD:
+
+```bash
+cd "$SKILL" && [ -d .venv ] || (uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python coacd trimesh)
+```
+
 Chromium comes from Playwright's cache. If look.mjs says no Chromium was found, run `npx playwright install chromium-headless-shell` in `$SKILL`.
 
 ## Conventions (every model)
@@ -34,7 +40,7 @@ Chromium comes from Playwright's cache. If look.mjs says no Chromium was found, 
 - **Pivots:** every part that moves is (or hangs from) a node whose **origin is the joint**: hinge, axle, hip, neck. Animation rotates that node. `anchor` = **the side of the shape that touches the joint**: a leg hanging from a hip is `'top'`, a tail sticking out the back is `'front'`, a lid hinged at its back edge is `'back'`.
 - **Sockets:** empty nodes named `Socket_<Thing>`, made with `m.socket()`. Game code finds them with `getObjectByName`.
 - **Rigging:** rigid parts → node rig, no skin (wheels, doors, arms, most low-poly animals). Skin only when one continuous surface must bend.
-- **Colors:** flat material colors per part. Texture only when asked for, or when a pattern is needed (planks, straw, a face).
+- **Colors:** one flat colour per part → `color` on the part. A part with a livery (stripes, painted tips, windows) → **vertex colours**: `m.paint` (cut by regions) or `m.combine` (pieces you already have), so the part is one mesh, one shared white material, one draw call. Texture only when asked for, or when a pattern is needed (planks, straw, a face).
 - **UVs:** every mesh has UVs (`TEXCOORD_0`), even untextured ones, so a texture can be added later. Kit shapes come in **meters** (1 UV unit = 1 m): square texels, the same density on every part, no stretch. `uvScale` sizes a pattern. `uv: 'fit'` (each face 0..1) is only for a decal on one face. `UV_STRETCH` and `--sheet uv` catch distortion.
 - **Shading:** `model(name)` is faceted low-poly. Use `model(name, { flat: false })` for smooth round things (snakes, fruit, skinned tubes). Forma shapes keep their own smooth normals per part.
 
@@ -65,7 +71,8 @@ Copy this checklist and track it:
 - [ ] 4 LOOK   node $SKILL/scripts/look.mjs <name>.glb (+ --sheet diag, + --sheet uv if textured, + --sheet anim per clip); Read every PNG
 - [ ] 5 JUDGE  answer each spec check Yes/No/Unclear citing a tile; fix Nos at node level; repeat 2-5
 - [ ] 6 Z-FIGHT  validate has no [Z_FIGHT]; then look --zoom <part> --tile 700 at every seam where two colours meet (paint lines, caps, tips, decals) and Read it
-- [ ] 7 HAND OFF  publish the showcase viewer, list kept WARNs with reasons, give the game-code snippet
+- [ ] 7 OPTIMIZE  node $SKILL/scripts/optimize.mjs <name>.glb <name>.opt.glb --join [--meshopt] [--simplify 0.4 for an LOD]; validate the output
+- [ ] 8 HAND OFF  publish the showcase viewer, list kept WARNs with reasons, give the game-code snippet
 ```
 
 **Pass order:**
@@ -152,6 +159,10 @@ Copy it next to the game's models. Change the import to the absolute path of `$S
 | `m.clip(name, {duration, loop}, {node: {rot\|pos\|scale: keys}})` | keys `[[t,[x,y,z]],...]` are **offsets from rest**: rot = degrees, pos = meters added, scale = multiplier |
 | `m.wave([x,y,z], {phase, cycles, abs, keys})` | looping sine keys. `cycles: 6` = six wags in one clip; `abs: true` = a dip every half cycle (body bob in a walk). Down a chain (head→tail), `phase: -0.1*i` makes the wave travel toward the tail |
 | `m.worldOf(name)` | world position, for debugging placement |
+| `await m.csg(a, 'subtract'\|'intersect'\|'union', b, {smooth})` | robust boolean (Manifold) of two closed shapes (kit or Forma), in place; `smooth` = crease angle for the result's normals (0 = faceted) |
+| `await m.split(shape, region)` | `{ inside, outside }`: the shape cut in two by a region solid |
+| `await m.paint(shape, [{region, color}], {base, smooth})` | **livery**: one mesh with vertex colours, cut by each region in order (earlier wins); paint lines are real edges, normals computed once over the whole part |
+| `m.combine([{geo, color}], {smooth})` | pieces you already have (adjoining lofts: skin + tip + winglet) → one vertex-coloured mesh |
 | `await m.write(path)` | dedup, prune (keeps sockets), write .glb, print a summary |
 
 The kit throws on bad names, duplicates, unknown parents, loop clips whose first and last keys differ, and keys out of range. It splits rotations over 90° into extra keys so slerp can't take a shortcut. Full options and raw glTF-Transform escape hatches: `references/kit-api.md`.
@@ -176,9 +187,9 @@ m.part('elevator', s.elevator, { parent: 'elevator_hinge', anchor: 'world' }); /
 - **Language:** run `npx forma-3d spec` in `$SKILL` for the ~500-token reference, and `--topic curves|deform|uv|scene` for more. Prims: `box cyl cone sphere torus pipe revolve extrude2d loft sweep tube`. Ops: `add cut intersect bevel shell subsurf smooth move rot scale`.
 - **Frames:** Forma is Z-up. Write every kit-frame point as `${fp(x, y, z)}`. A Forma `box(sx, sy, sz)` is (kit x, kit **z** depth, kit **y** height). A loft runs along Forma z: `| rot(90,0,0)` lays it along the kit's z with profile (kit x, kit y) and station = kit z.
 - **Lofts:** generate the profiles in JS (a superellipse section function: see the template). Every station needs the same point count. **Always pass `segs=48`**: the default resamples profiles to 24 points and the body goes coarse.
-- **Paint and glass: partition, don't overlay.** Cut the one solid with a region (a box, or a side-view `extrude2d` prism swept across x): `body = _solid | cut(_region)` and `paint = _solid | intersect(_region)`. The pieces tile the surface exactly: flush, crisp edge at the paint line, nothing drawn twice, nothing coplanar. An inflated overlay copy (grown 1–3 cm and intersected) draws the hidden body under it, stands proud with a lip, and **z-fights** wherever a face coincides, typically the loft's flat end caps. Use an overlay only for parts meant to stand proud or to move (a door panel that opens, a raised strip). When you do, push the overlay's first and last loft stations out by the same amount you grew it.
+- **Paint and glass: `m.paint`, don't overlay.** Export the solid and its regions (boxes, or side-view `extrude2d` prisms swept across x) as named Forma parts, then `await m.paint(s.hull, [{ region: s.windows, color: '#1b2230' }, { region: s.belly, color: '#c8281e' }], { base: '#f4c20d' })`. Manifold cuts the solid into pieces that tile the surface exactly: flush, a real edge on every paint line, nothing drawn twice, nothing coplanar, one mesh with vertex colours. (The same partition can be done inside Forma with `cut`/`intersect`, but that gives one mesh per colour and Forma's booleans are the fragile part; see below.) An inflated overlay copy (grown 1–3 cm and intersected) draws the hidden body under it, stands proud with a lip, and **z-fights** wherever a face coincides, typically the loft's flat end caps. Use an overlay only for parts meant to stand proud or to move (a door panel that opens, a raised strip). When you do, push the overlay's first and last loft stations out by the same amount you grew it.
 - **Keep prism vertices off loft stations.** A region whose outline has a vertex at exactly a station's z (a paint line sampled at the stations) gives coincident vertices. `intersect` may pass while `cut` fails strict. Sample the line between stations, or offset it by a few cm.
-- **Booleans are the fragile part.** `cut` and `intersect` on thin solids (an 8 mm trailing edge), on mirrored lofts, or on thin shells often fail strict with `non-manifold result`. Build colour splits and tips as **adjoining lofts** (stations 0..split and split..tip) instead of cutting one solid in two. Booleans of a big solid with a simple prism are fine.
+- **Booleans: do them with Manifold.** Forma's `cut` and `intersect` on thin solids (an 8 mm trailing edge), on mirrored lofts, on thin shells, or with cutters whose vertices land on loft stations often fail strict with `non-manifold result`. Manifold (`m.csg`, `m.split`, `m.paint`) handled every one of those cases in tests, in milliseconds. So export plain solids from Forma and combine them in the kit. Forma booleans are still fine for a big solid against a simple prism. Colour splits along the span (a red wing tip) are simplest as **adjoining lofts** (stations 0..split and split..tip) joined with `m.combine`.
 - **Mirrored parts:** generate the right side from the same JS function with x negated and stations re-sorted ascending. Don't use Forma `mirror`.
 - **Interior cameras:** a region that spans the body (a glass band across the cabin) makes solid pieces whose cut faces sit inside the cabin. If the game puts a camera inside the model, keep regions on the outer wall (two side prisms, |x| > the cabin half-width less ~0.2 m), or drop their inward-facing triangles in a post-step.
 - **Look early:** Forma errors throw `[kit] forma: line N: …` with the script line. Only named parts come back. A typo in `s.name` throws with the list of names.
@@ -204,6 +215,12 @@ How to read the sheets:
 - The grid is at y=0 (or the spec's `frame.ground`), so anything above it floats and anything below it sinks. The cell size is in the footer. With a spec `frame`, the footer says the front was turned to the FRONT tile.
 - Orange is the bounding box.
 - In the side tiles the label says which way the front is.
+
+**Mesh quality** (WARNs; each one names the mesh):
+- `SLIVER`: flat "cap" triangles (a corner over 177°) on a curved surface, usually left on a boolean's cut line. Their shading sparkles. Redo the boolean with `m.csg`/`m.paint`, which collapse them. Long thin triangles along sparse loft panels are fine and not counted.
+- `T_JUNCTION`: a vertex inside another triangle's edge, giving hairline cracks. Usually pieces merged without sharing seam vertices.
+- `SHADING_SEAM`: edges where the normals on either side split by 2–15° while the surface barely bends there, a visible line in smooth shading. Typically separate pieces shaded separately: `m.paint`/`m.combine` compute normals once over the whole part.
+- `DENSE`: a mesh more than 12× the model's median triangles per m², e.g. a 1,000-triangle sphere for a 10 cm inlet. Lower its `segs`.
 
 **Z-fighting** (`Z_FIGHT`, a FAIL): faces of two meshes with different materials in the same plane, facing the same way and overlapping. The GPU can't order them, so they flicker in game. validate reports the pair, the area and a point near it. The usual causes:
 - an overlay skin's end cap on the body's cap;
@@ -236,7 +253,24 @@ Treat every WARN as a question. Keep it only if you can say why (e.g. "OFF_CENTE
 4. Vision models miss counts, small gaps and detached parts. Count with `inspect.mjs`, not with your eyes. Use `m.worldOf()` and inspect's world sizes to confirm contact between parts.
 5. Never accept in the same turn you first wrote the code. Accept only after a render you have actually Read.
 
-## 6. Hand off: show the user
+## 7. Optimize for the game
+
+`node $SKILL/scripts/optimize.mjs in.glb out.glb [--join] [--keep a,b] [--simplify 0.4] [--error 0.01] [--meshopt]`, then validate the output.
+- `--join` merges sibling meshes that share a material into one draw call. Groups, pivots, sockets, animated nodes and `--keep` names are never merged, so a `part_*`/`hinge_*` contract and every clip survive. Merged meshes lose their own names, so point spec `contacts`/`nodes` at groups. With vertex-coloured liveries every part shares one material, so a part ends up close to one draw call per moving piece.
+- `--simplify 0.4` makes an LOD with meshoptimizer: 40% of the vertices, stopping at 1% of each mesh's radius of error. Save it as a separate file and judge it with look.
+- `--meshopt` applies EXT_meshopt_compression, about 2–3× smaller, lossless on animation so loops stay closed. The game's loader then needs `loader.setMeshoptDecoder(MeshoptDecoder)` from `three/addons/libs/meshopt_decoder.module.js`. validate, look and the showcase already decode it.
+
+### Collision hulls for physics (optional)
+
+`node $SKILL/scripts/collide.mjs model.glb [--parts a,b | --prefix part_] [--threshold 0.05] [--max-hulls 8] [--preview hulls.glb]`
+- Splits each part, its whole subtree in the model frame, into a few convex hulls with CoACD. A concave part (a boat hull with a step, a U bracket, a wing with a winglet) then collides as its shape, not as one blob over its gaps.
+- Writes `<model>.hulls.json`: `{ part: [[x,y,z, …] per hull] }`, at most 64 vertices per hull.
+- Props and discs are excluded by default (`--exclude`).
+- **Look at the fit:** `--preview` writes a GLB with each hull coloured. Render it with look.mjs (pass `--front` for a game frame).
+- **Tuning:** lower `--threshold` gives more, tighter hulls. A big aircraft takes about 40 s, so run it offline, not in the game.
+- **The game decides how hulls become colliders:** usually one compound body with several convex children per part.
+
+## 8. Hand off: show the user
 
 When a model passes and its checks are all Yes, give the user something they can turn around and play with, not just PNGs:
 
@@ -268,6 +302,8 @@ If the session has no Artifact tool, tell the user to open the `.html` locally i
 | Forma part lands at the model origin instead of where the script built it | `m.part` re-centres by default (`anchor: 'center'`): pass `anchor: 'world'` |
 | `[kit] forma: … non-manifold result` | A boolean on a thin, mirrored or shell solid. Split into adjoining lofts, or make the cutter a simple prism that doesn't graze a surface |
 | Forma body looks faceted or lumpy | Lofts default to 24 profile points: `loft([...], segs=48)`. Add `| smooth(angle=40)`. Give every station the same point count |
+| `[kit] forma: … non-manifold` on a cut/intersect | Export both solids from Forma and do the boolean with `m.csg` / `m.split` / `m.paint` (Manifold) |
+| A part has 5 meshes, one per colour (5 draw calls) | Make it one vertex-coloured mesh: `m.combine([{geo, color}, …])` or `m.paint`, then `optimize.mjs --join` |
 | Colours flicker where two parts meet (`Z_FIGHT`) | Coplanar faces with different materials. Sink the hidden face inside the other part, partition instead of overlaying, or push an overlay's end stations out |
 | `forma: … non-manifold` on `cut` but `intersect` with the same region passes | Coincident vertices: the region's outline has vertices exactly on the loft's stations. Sample it between stations |
 | Everything is rotated 90° from a Forma script | A raw Forma point was used. Write kit points with `${fp(x, y, z)}`. `box(sx, sy, sz)` = (x, kit depth z, kit height y) |

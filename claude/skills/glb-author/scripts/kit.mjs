@@ -8,7 +8,7 @@
 //   await m.write('cart.glb');
 import fs from 'node:fs';
 import * as THREE from 'three';
-import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Document, NodeIO, Logger } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, KHRMaterialsUnlit } from '@gltf-transform/extensions';
 import { dedup, prune } from '@gltf-transform/functions';
@@ -59,6 +59,61 @@ function boxUV(g) {
   out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   // the per-face split above triples the vertices; share again every corner whose position, normal and uv all match
   return mergeVertices(out, 1e-6);
+}
+
+// ---- Manifold (manifold-3d WASM): booleans that always return a closed, oriented solid ----
+// Forma's own booleans fail strict on thin solids (8 mm trailing edges), mirrored lofts, thin shells and cutters whose
+// vertices coincide with loft stations; Manifold handles all of those. Geometry goes in and comes out as three.js.
+let manifoldWasm;
+async function manifoldLib() {
+  if (!manifoldWasm) {
+    let Module; try { ({ default: Module } = await import('manifold-3d')); } catch { fail('manifold-3d is not installed: run `npm install` in the glb-author skill folder'); }
+    manifoldWasm = await Module(); manifoldWasm.setup();
+  }
+  return manifoldWasm;
+}
+async function toManifold(geo, what) {
+  const { Manifold, Mesh } = await manifoldLib();
+  if (!geo?.isBufferGeometry) fail(`${what}: expected a shape (geometry), got ${geo}`);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', geo.attributes.position.clone()); if (geo.index) g.setIndex(geo.index.clone());
+  const w = mergeVertices(g, 1e-6); // weld by position only: UV/normal seams must not open the solid
+  try { return new Manifold(new Mesh({ numProp: 3, vertProperties: new Float32Array(w.attributes.position.array), triVerts: new Uint32Array(w.index.array) })); }
+  catch (e) { fail(`${what} is not a closed solid (${e.message ?? e}); booleans need watertight input: a Forma part, a kit box/cyl/sphere/lathe/extrude, or an earlier csg result`); }
+}
+// Manifold -> raw three geometry (positions + index only)
+function rawFromManifold(mf) {
+  const mesh = mf.getMesh(), g = new THREE.BufferGeometry();
+  const P = mesh.vertProperties, n = mesh.numProp, pos = new Float32Array((P.length / n) * 3);
+  for (let i = 0, j = 0; i < P.length; i += n, j += 3) { pos[j] = P[i]; pos[j + 1] = P[i + 1]; pos[j + 2] = P[i + 2]; }
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setIndex(Array.from(mesh.triVerts));
+  return g;
+}
+// normals creased at `smooth` degrees over the WHOLE geometry (0 = faceted), then meter UVs, corners shared again.
+// Done once over all pieces, so a paint line between two pieces gets no shading seam.
+function finish(g, smooth = 40) {
+  let h = smooth > 0 ? toCreasedNormals(g, smooth * D2R) : g.toNonIndexed();
+  if (smooth <= 0) h.computeVertexNormals();
+  const out = boxUV(h); out.userData.ownNormals = true;
+  return out;
+}
+const fromManifold = (mf, { smooth = 40 } = {}) => finish(rawFromManifold(mf), smooth);
+const linear = c => { const k = new THREE.Color(c); return [k.r, k.g, k.b]; }; // '#hex' (sRGB) -> linear, what COLOR_0 wants
+function withColor(geo, color) {
+  const g = geo.clone(), [r, gg, b] = linear(color), n = g.attributes.position.count, col = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { col[i * 3] = r; col[i * 3 + 1] = gg; col[i * 3 + 2] = b; }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+// pieces [{ geo, color }] -> one geometry with COLOR_0; normals are recomputed across all pieces (see finish)
+function combinePieces(pieces, what, smooth = 40) {
+  const gs = pieces.map(({ geo, color }, i) => {
+    if (!geo?.isBufferGeometry) fail(`${what}: piece ${i} has no geometry`);
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', geo.attributes.position.clone()); if (geo.index) g.setIndex(geo.index.clone());
+    return withColor(g.index ? g.toNonIndexed() : g, color ?? '#ffffff');
+  });
+  const out = finish(mergeGeometries(gs) || fail(`${what}: pieces could not be merged`), smooth);
+  out.userData.vertexColors = true;
+  return out;
 }
 
 export function model(name, { flat = true } = {}) {
@@ -126,8 +181,8 @@ export function model(name, { flat = true } = {}) {
   }
 
   function primitive(geo, mat, skinData, isFlat = flat) {
-    // Forma solids keep their sliver triangles: they carry Forma's own normals, and dropping one opens a T-junction
-    const keepSlivers = geo.userData?.forma && !isFlat;
+    // Forma/Manifold solids keep their sliver triangles: they carry their own normals, and dropping one opens a T-junction
+    const keepSlivers = geo.userData?.ownNormals && !isFlat;
     let g = geo.index && isFlat ? geo.toNonIndexed() : geo.clone();
     if (!keepSlivers) g = dropDegenerate(g);
     if (isFlat || !g.attributes.normal) { g.deleteAttribute('normal'); g.computeVertexNormals(); }
@@ -135,6 +190,7 @@ export function model(name, { flat = true } = {}) {
       .setAttribute('POSITION', acc('VEC3', new Float32Array(g.attributes.position.array)))
       .setAttribute('NORMAL', acc('VEC3', new Float32Array(g.attributes.normal.array)));
     if (g.attributes.uv) prim.setAttribute('TEXCOORD_0', acc('VEC2', new Float32Array(g.attributes.uv.array)));
+    if (g.attributes.color) prim.setAttribute('COLOR_0', acc('VEC3', new Float32Array(g.attributes.color.array)));
     if (g.index) prim.setIndices(acc('SCALAR', g.attributes.position.count > 65535 ? new Uint32Array(g.index.array) : new Uint16Array(g.index.array)));
     if (skinData) {
       const { joints, weights } = skinData(g.attributes.position);
@@ -248,11 +304,56 @@ export function model(name, { flat = true } = {}) {
         const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos);
         if (!merged.attributes.normal) merged.computeVertexNormals();
         const g = boxUV(merged);
-        g.userData.forma = true;
+        g.userData.ownNormals = true;
         out[node.getName()] = g;
       }
       return new Proxy(out, { get: (o, k) => (typeof k !== 'string' || k in o || k === 'then' ? o[k] : fail(`forma: no part "${k}". Parts: ${Object.keys(o).join(', ')} (names starting with _ are not exported)`)) });
     },
+
+    /**
+     * Boolean of two solids with Manifold (robust where Forma's booleans fail strict): op 'subtract' | 'intersect' |
+     * 'union'. Inputs are kit or Forma geometry in the same (model) frame; the result keeps their coordinates.
+     * opts.smooth: crease angle in degrees for the result's normals (default 40; 0 = faceted).
+     */
+    async csg(a, op, b, opts = {}) {
+      if (!['subtract', 'intersect', 'union'].includes(op)) fail(`csg op "${op}" must be subtract | intersect | union`);
+      const A = await toManifold(a, 'csg a'), B = await toManifold(b, 'csg b');
+      const r = op === 'union' ? A.add(B) : A[op](B);
+      if (r.isEmpty()) fail(`csg ${op}: the result is empty (the shapes don't overlap?)`);
+      return fromManifold(r, opts);
+    },
+
+    /** Split a solid by a region solid: { inside: solid ∩ region, outside: solid − region }. Either may be null. */
+    async split(geo, region, opts = {}) {
+      const A = await toManifold(geo, 'split solid'), R = await toManifold(region, 'split region');
+      const i = A.intersect(R), o = A.subtract(R);
+      return { inside: i.isEmpty() ? null : fromManifold(i, opts), outside: o.isEmpty() ? null : fromManifold(o, opts) };
+    },
+
+    /**
+     * Livery as vertex colours: split `geo` by each region in order (earlier regions win where they overlap) and return
+     * ONE geometry with a COLOR_0 per piece. Paint lines are real mesh edges, the pieces tile the surface (flush, no
+     * z-fighting) and the part needs one white material: one draw call. regions: [{ region: geometry, color: '#hex' }].
+     * opts.base: colour of what no region covers (default '#ffffff'); opts.smooth as csg.
+     */
+    async paint(geo, regions, { base = '#ffffff', ...opts } = {}) {
+      let rest = await toManifold(geo, 'paint solid');
+      const pieces = [];
+      for (const [i, r] of regions.entries()) {
+        if (!r?.region) fail(`paint region ${i}: needs { region: geometry, color: '#hex' }`);
+        const R = await toManifold(r.region, `paint region ${i}`), inside = rest.intersect(R);
+        if (!inside.isEmpty()) { pieces.push({ geo: rawFromManifold(inside), color: r.color }); rest = rest.subtract(R); }
+      }
+      if (!rest.isEmpty()) pieces.push({ geo: rawFromManifold(rest), color: base });
+      return combinePieces(pieces, 'paint', opts.smooth ?? 40);
+    },
+
+    /**
+     * Join already-separate pieces (e.g. a Forma partition: body, belly, windows) into ONE vertex-coloured geometry:
+     * [{ geo, color: '#hex' }]. Use for a part's livery when the pieces exist already; use paint() to cut them.
+     * Normals are recomputed over the whole part with crease angle opts.smooth (default 40°), so paint lines don't shade.
+     */
+    combine: (pieces, { smooth = 40 } = {}) => combinePieces(pieces, 'combine', smooth),
 
     node: nodeOf,
     material, texture, png,
@@ -279,7 +380,7 @@ export function model(name, { flat = true } = {}) {
       const inWorld = o.anchor === 'world';
       const g = placeGeometry(geo, inWorld ? { ...o, anchor: 'none' } : o);
       if (inWorld) g.applyMatrix4(worldMatrix(n).invert());
-      const isFlat = o.flat ?? (geo.userData?.forma ? false : flat);
+      const isFlat = o.flat ?? (geo.userData?.ownNormals ? false : flat);
       return n.setMesh(doc.createMesh(nm).addPrimitive(primitive(chooseUV(nm, g, o), matFor(o), null, isFlat)));
     },
 

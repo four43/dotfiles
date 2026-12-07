@@ -6,12 +6,13 @@
 // Render page driven by look.mjs. Options arrive in window.LOOK = { sheet, clip, t, frames, zoom, view, tile }.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
 const O = window.LOOK;
 const T = O.tile || 400;
 const R = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
 R.setPixelRatio(1);
-const gltf = await new GLTFLoader().loadAsync('/model.glb');
+const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync('/model.glb');
 const model = gltf.scene;
 // spec frame: turn the model so its front faces +Z (the FRONT tile), whatever the game's convention
 model.rotation.y = (O.turn ?? 0) * Math.PI / 180;

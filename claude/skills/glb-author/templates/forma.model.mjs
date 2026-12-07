@@ -27,13 +27,11 @@ const section = (w, yb, yt, n = 2.7, N = 32) => Array.from({ length: N }, (_, i)
 const loft = st => `loft([${st.map(([z, w, yb, yt]) => `(${z}, [${section(w, yb, yt).map(([x, y]) => `(${x.toFixed(4)}, ${y.toFixed(4)})`).join(', ')}])`).join(', ')}], segs=48) | rot(90,0,0)`;
 
 // Every named Forma part comes back as kit-frame geometry, in place; names starting with _ stay inside Forma.
-// Paint and glass PARTITION a solid: body = solid minus region, windows = solid ∩ region. They tile the surface
-// flush, with nothing hidden or coplanar (an inflated overlay skin draws twice and z-fights where faces coincide).
+// Forma makes plain solids (no booleans needed); the kit paints them with Manifold (m.paint): one mesh per part,
+// vertex colours, a real edge on every paint line, nothing hidden or coplanar, one shared material.
 const s = await m.forma(`
-_fuse = ${loft(FUSE)}
-_glassBand = box(2, 1.15, 0.38, at=${fp(0, 1.2, 0.1)})
-body = _fuse | cut(_glassBand) | smooth(angle=40)
-windows = _fuse | intersect(_glassBand) | smooth(angle=40)
+body = ${loft(FUSE)}
+glassBand = box(2, 1.15, 0.38, at=${fp(0, 1.2, 0.1)})
 cowl = ${loft(COWL)} | smooth(angle=40)
 wing = box(${WING_SPAN}, ${WING_CHORD}, ${WING_T}, at=${fp(0, WING_Y, 0)}) | bevel(all, 0.05, segs=2) | smooth(angle=40)
 stab = box(${STAB_SPAN}, ${STAB_LE - TAIL_HINGE}, 0.07, at=${fp(0, TAIL_Y, (STAB_LE + TAIL_HINGE) / 2)}) | bevel(all, 0.025, segs=2) | smooth(angle=40)
@@ -44,9 +42,9 @@ spat = sphere(1, segs=20) | scale(0.11, 0.32, 0.15) | move${fp(0, WHEEL_R + 0.1,
 `);
 
 // Fixed parts: anchor 'world' keeps Forma geometry exactly where the script built it
-m.part('body', s.body, { anchor: 'world', color: '#f2f0ea', roughness: 0.5 });
+const body = await m.paint(s.body, [{ region: s.glassBand, color: '#1c2633' }], { base: '#f2f0ea' }); // livery = vertex colours
+m.part('body', body, { anchor: 'world', roughness: 0.5 });
 m.part('cowl', s.cowl, { anchor: 'world', color: '#c8361f', roughness: 0.45 });
-m.part('windows', s.windows, { anchor: 'world', color: '#1c2633', roughness: 0.15 });
 m.part('wing', s.wing, { anchor: 'world', color: '#f2f0ea', roughness: 0.5 });
 m.part('stab', s.stab, { anchor: 'world', color: '#f2f0ea', roughness: 0.5 });
 m.part('fin', s.fin, { anchor: 'world', color: '#c8361f', roughness: 0.45 });

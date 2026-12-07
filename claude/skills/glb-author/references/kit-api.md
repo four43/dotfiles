@@ -35,6 +35,21 @@ Shapes are three.js geometries, so `.scale(x, y, z)`, `.rotateY(rad)` and `.tran
 - **UVs and normals.** Box-projected meter UVs per face. Forma's normals are kept, so control smoothing in the script (`| smooth(angle=40)`, `| flat()`). Forma materials are ignored: give `color` etc. on `m.part`.
 - **Spec.** `npx forma-3d spec` prints the ~500-token language reference. `npx forma-3d spec --topic curves|deform|uv|scene|remesh` prints the topic sheets (run in the skill folder).
 
+## Manifold booleans and vertex-colour livery (`m.csg`, `m.split`, `m.paint`, `m.combine`)
+
+Manifold (`manifold-3d`, Apache-2.0 WASM) does the kit's booleans. Inputs are closed shapes in the same frame: kit primitives, `m.forma` parts, or earlier results. They are welded by position, so UV and normal seams don't count as holes. A shape that isn't closed throws `… is not a closed solid`. Results stay at the input coordinates, so place them with `anchor: 'world'` (or any anchor).
+
+| Call | Returns |
+|---|---|
+| `await m.csg(a, op, b, { smooth = 40 })` | `op` = `'subtract'` `'intersect'` `'union'`. Normals are creased at `smooth` degrees (0 = faceted). Throws if the result is empty |
+| `await m.split(shape, region, { smooth })` | `{ inside, outside }`, either may be `null` |
+| `await m.paint(shape, [{ region, color }], { base = '#ffffff', smooth = 40 })` | one geometry with `COLOR_0`: cut by each region in order (earlier regions win where they overlap), the rest gets `base` |
+| `m.combine([{ geo, color }], { smooth = 40 })` | already-separate pieces → one geometry with `COLOR_0` |
+
+- **Vertex colours:** `COLOR_0` is linear, and `'#hex'` is converted like `color`. A part with vertex colours gets the default white material, so every painted part shares one material. three.js turns `vertexColors` on automatically. Keep `color` unset or white, because it multiplies.
+- **Normals** for `paint`/`combine` are computed once over the whole part, so paint lines don't show as shading seams. Pieces are joined at shared positions, so adjoining lofts (skin + tip) shade as one surface.
+- **Upgrading to textures later:** the parts already have meter UVs, so a texture can replace vertex colours without re-modelling.
+
 ## beam
 
 `m.beam(name, a, b, { size = 0.04 | [w, d], round, sides, parent, color, ... })` draws a bar from world point `a` to world point `b`. Its node origin is at `a` and its local +Y points at `b`, so it can pivot at `a`. Any `part` material option works.

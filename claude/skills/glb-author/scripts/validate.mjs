@@ -3,7 +3,7 @@
 // Prints PASS or FAIL lines with codes; exits 1 on any FAIL. WARN lines don't fail but each needs a reason to keep.
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { readDoc, findSpec, frameOf, zFight, sceneBox, nodeBox, wm, tris, drawnTris, loadThree, posedBox, nearest, uvStretch, NAME, f2, v3, THREE } from './lib.mjs';
+import { readDoc, findSpec, frameOf, zFight, meshQuality, sceneBox, nodeBox, wm, tris, drawnTris, loadThree, posedBox, nearest, uvStretch, NAME, f2, v3, THREE } from './lib.mjs';
 
 const args = process.argv.slice(2);
 const file = args.find(a => !a.startsWith('--') && args[args.indexOf(a) - 1] !== '--spec');
@@ -77,6 +77,25 @@ for (const mesh of root.listMeshes()) for (const [pi, p] of mesh.listPrimitives(
     if (!open && vol < -1e-9) FAIL('INSIDE_OUT', `${where} is a closed shell with negative volume: faces point inward (reverse the triangle winding)`);
     if (open && !p.getMaterial()?.getDoubleSided()) WARN('OPEN_SHELL', `${where} has ${open} open edges and a single-sided material: you can see through it from behind/inside. Fine for a deliberate plane; else cap the hole or set doubleSided`);
   }
+}
+
+// ---- mesh quality: needles, cracks, shading lines, outlier density (rest pose, world space)
+{
+  const rows = [];
+  for (const n of root.listNodes()) {
+    const mesh = n.getMesh(); if (!mesh || n.getSkin()) continue;
+    const M = new THREE.Matrix4().fromArray(n.getWorldMatrix()), r = { name: n.getName(), tris: 0, area: 0, slivers: 0, tj: 0, seams: 0 };
+    for (const p of mesh.listPrimitives()) { const q = meshQuality(p, M); for (const k of Object.keys(q)) r[k] += q[k]; }
+    rows.push(r);
+  }
+  for (const r of rows) {
+    if (r.slivers > Math.max(2, 0.02 * r.tris)) WARN('SLIVER', `${r.name}: ${r.slivers} of ${r.tris} triangles are flat caps (a corner over 177°, three nearly collinear points): their normals flip and sparkle. Usually left on a boolean's cut line: a cutter that grazes a surface or runs along a loft station. Move the cutter off it, or do the boolean with m.csg (Manifold collapses them)`);
+    if (r.tj) WARN('T_JUNCTION', `${r.name}: ${r.tj} T-junctions (a vertex inside another triangle's edge): hairline cracks and sparkles along the seam. Usually a dropped sliver triangle or two pieces merged without sharing the seam vertices`);
+    if (r.seams >= 4) WARN('SHADING_SEAM', `${r.name}: ${r.seams} edges along which the normals on each side differ by 2-15° (not a crease, not smooth): a visible line in smooth shading. Compute normals once over the whole part (kit: m.paint / m.combine do), or crease it on purpose with flat()/a lower smooth angle`);
+  }
+  const dens = rows.filter(r => r.area > 1e-4 && r.tris >= 50).map(r => ({ ...r, d: r.tris / r.area })).sort((a, b) => a.d - b.d);
+  const median = dens.length ? dens[Math.floor(dens.length / 2)].d : 0;
+  for (const r of dens) if (dens.length >= 4 && r.d > 12 * median && r.tris > 400) WARN('DENSE', `${r.name}: ${Math.round(r.d)} tris/m², ${Math.round(r.d / median)}x the model's median (${Math.round(median)}); ${r.tris} tris spent on ${f2(r.area)} m². Lower segs on small round parts (sphere(r, segs=12))`);
 }
 
 for (const z of zFight(doc)) FAIL('Z_FIGHT', `${z.a} and ${z.b}: ${f2(z.area)} m² of coplanar faces with different materials near ${v3(z.at)}; they flicker. Usually a paint/glass skin shares an end cap or face with the body: grow the skin past the body's ends too (lofts: move the first/last station out), or delete the hidden face. Check with look.mjs --zoom ${z.a} --tile 700`);
