@@ -14,6 +14,21 @@ export const v3 = a => `(${a.map(f2).join(', ')})`;
 
 export async function readDoc(file) { return io.read(file); }
 
+/**
+ * The model's frame from a spec's "frame": { front: '+z'|'-z'|'+x'|'-x', ground: y, origin: 'bottom-center'|'any' }.
+ * Defaults are the skill's (and glTF's) convention: front +Z, ground y=0, origin bottom-center. A game with another
+ * convention (an aircraft facing -Z with its origin at the centre of gravity) declares it here instead of fighting it.
+ */
+export const FRONTS = { '+z': 0, '-z': 180, '+x': 90, '-x': -90 }; // degrees about +Y that turn the model's front to +Z
+export function frameOf(spec) {
+  const f = spec?.frame ?? {}, errs = [];
+  const front = f.front ?? '+z', ground = f.ground ?? 0, origin = f.origin ?? 'bottom-center';
+  if (!(front in FRONTS)) errs.push(`frame.front "${front}" must be one of ${Object.keys(FRONTS).join(', ')}`);
+  if (!Number.isFinite(ground)) errs.push(`frame.ground must be a number (the y the model stands on), got ${JSON.stringify(f.ground)}`);
+  if (!['bottom-center', 'any'].includes(origin)) errs.push(`frame.origin "${origin}" must be bottom-center or any`);
+  return { front, ground: Number.isFinite(ground) ? ground : 0, origin, turn: FRONTS[front] ?? 0, errs };
+}
+
 /** Spec next to the GLB: foo.glb -> foo.spec.json (or an explicit path). */
 export function findSpec(file, explicit) {
   const p = explicit ?? path.join(path.dirname(file), path.basename(file, path.extname(file)) + '.spec.json');
@@ -105,4 +120,55 @@ export function uvStretch(prim, limit = 3) {
     total += area2; if (s > limit) over += area2; worst = Math.max(worst, s);
   }
   return { over: total ? over / total : 0, worst };
+}
+
+/**
+ * Z-fighting: faces of DIFFERENT meshes with different materials that lie in the same plane (within `tol` m),
+ * face the same way and overlap. The GPU can't order them, so they flicker. Back-to-back faces (two lofts meeting
+ * at a split station) face opposite ways and are skipped: one of them is always culled. Rest pose; skinned meshes
+ * are skipped. Returns [{ a, b, area, at: [x,y,z] }] largest first.
+ */
+export function zFight(doc, { tol = 0.001 } = {}) {
+  const T = []; let prim = 0;
+  for (const node of doc.getRoot().listNodes()) {
+    const mesh = node.getMesh(); if (!mesh || node.getSkin()) continue;
+    const M = wm(node);
+    for (const p of mesh.listPrimitives()) {
+      if (p.getMode() !== 4) continue;
+      const pos = p.getAttribute('POSITION'), idx = p.getIndices(), count = idx ? idx.getCount() : pos.getCount(), owner = { name: node.getName(), mat: p.getMaterial(), id: prim++ };
+      const v = i => new THREE.Vector3().fromArray(pos.getElement(idx ? idx.getScalar(i) : i, [])).applyMatrix4(M);
+      for (let t = 0; t + 2 < count; t += 3) {
+        const a = v(t), b = v(t + 1), c = v(t + 2), n = b.clone().sub(a).cross(c.clone().sub(a)), len = n.length();
+        if (len < 1e-10) continue;
+        n.divideScalar(len);
+        T.push({ owner, pts: [a, b, c], n, d: n.dot(a), area: len / 2 });
+      }
+    }
+  }
+  const key = (n, dq) => `${Math.round(n.x * 100)},${Math.round(n.y * 100)},${Math.round(n.z * 100)},${dq}`;
+  const buckets = new Map();
+  for (const t of T) { t.dq = Math.round(t.d / tol); const k = key(t.n, t.dq); if (!buckets.has(k)) buckets.set(k, []); buckets.get(k).push(t); }
+  const flat = (t, e1, e2) => t.pts.map(p => [p.dot(e1), p.dot(e2)]);
+  // separating-axis test on the 6 edge normals. Faces that only share an edge (a partition's seam on a gently curved
+  // wall) project a fraction of a millimetre apart, so they must overlap by more than eps to count
+  const overlaps = (P, Q, eps = 0.003) => {
+    for (const tri of [P, Q]) for (let i = 0; i < 3; i++) {
+      const [x1, y1] = tri[i], [x2, y2] = tri[(i + 1) % 3], ax = y1 - y2, ay = x2 - x1, L = Math.hypot(ax, ay);
+      if (L < 1e-12) continue;
+      const pr = pts => pts.map(([x, y]) => (x * ax + y * ay) / L), p = pr(P), q = pr(Q);
+      if (Math.min(Math.max(...p), Math.max(...q)) - Math.max(Math.min(...p), Math.min(...q)) <= eps) return false;
+    }
+    return true;
+  };
+  const pairs = new Map();
+  for (const t of T) for (const dd of [0, 1]) for (const u of buckets.get(key(t.n, t.dq + dd)) ?? []) {
+    if (u.owner.id === t.owner.id || (dd === 0 && u.owner.id < t.owner.id) || u.owner.mat === t.owner.mat) continue;
+    if (Math.abs(u.d - t.d) > tol || u.n.dot(t.n) < 0.99995) continue;
+    const e1 = Math.abs(t.n.x) < 0.9 ? new THREE.Vector3(1, 0, 0).cross(t.n).normalize() : new THREE.Vector3(0, 1, 0).cross(t.n).normalize(), e2 = t.n.clone().cross(e1);
+    if (!overlaps(flat(t, e1, e2), flat(u, e1, e2))) continue;
+    const [a, b] = [t.owner.name, u.owner.name].sort(), k = `${a}|${b}`;
+    const rec = pairs.get(k) ?? pairs.set(k, { a, b, area: 0, at: t.pts[0].toArray().map(x => +x.toFixed(2)) }).get(k);
+    rec.area += Math.min(t.area, u.area);
+  }
+  return [...pairs.values()].sort((x, y) => y.area - x.area);
 }

@@ -26,7 +26,8 @@ m.socket('Socket_Hat', { parent: 'head', at: [0, 0.16, 0.15] });
 // legs: pivot ('hip_*') at the top of the leg, mesh hangs below it (anchor 'top')
 for (const [id, x, z] of [['FL', 1, 1], ['FR', -1, 1], ['BL', 1, -1], ['BR', -1, -1]]) {
   const hip = m.group(`hip_${id}`, { parent: 'body', at: [x * HIP_X, -BODY[1] / 2, z * HIP_Z] });
-  m.part(`leg_${id}`, m.box(LEG_W, LEG_H, LEG_W), { parent: hip, anchor: 'top', color: PINK });
+  // the leg ends inside the hoof: a leg bottom flush with the hoof bottom would z-fight (same plane, two colours)
+  m.part(`leg_${id}`, m.box(LEG_W, LEG_H - 0.02, LEG_W), { parent: hip, anchor: 'top', color: PINK });
   m.part(`hoof_${id}`, m.box(LEG_W + 0.01, 0.04, LEG_W + 0.01), { parent: hip, at: [0, -LEG_H + 0.02, 0], color: '#6b4a3a' });
 }
 const tail = m.group('tail', { parent: 'body', at: [0, 0.12, -BODY[2] / 2] });

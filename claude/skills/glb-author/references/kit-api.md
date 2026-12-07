@@ -24,6 +24,17 @@ Shapes are three.js geometries, so `.scale(x, y, z)`, `.rotateY(rad)` and `.tran
 - **Open tub, tray or bin:** `m.lathe([[0.30, 0], [0.42, 0.25]], 4).rotateY(Math.PI / 4).scale(1.2, 1, 0.8)` makes a square-section tapered tub. Add a floor box, or a profile point at radius 0 (the kit drops the degenerate triangles that point makes).
 - **Cylinder lying on its side:** use `sides` as a multiple of 4 so a corner, not a flat, touches the ground.
 
+## Forma shapes (`m.forma`, `fp`)
+
+`const s = await m.forma(script, { strict = true })` runs a [Forma-Pipe](https://github.com/wrong-nebula/forma) script in-process (the `forma-3d` WASM package) and returns `{ partName: geometry }` for every named part. Names starting with `_` are Forma-local helpers and are not returned. A missing name throws with the list of parts. Script errors and non-watertight results (with `strict`) throw `[kit] forma: line N: …`.
+
+- **Frames.** Forma is Z-up. The geometry comes back in the kit frame (+Y up, front +Z) at the coordinates the script built it: Forma (x, y, z) → kit (x, z, −y). Write kit points into a script with `fp(x, y, z)` (import it next to `model`): `box(1, 1, 1, at=${fp(0, 2, 1)})`.
+- **Sizes.** `box(sx, sy, sz)` is Forma-axis: `sx` = kit x, `sy` = kit **z** depth, `sz` = kit **y** height. `cyl(r, h)` runs along Forma z (kit y); `axis=y` lays it along kit z.
+- **Lofts.** `loft([(station, [(px, py), …]), …], segs=48)` runs along Forma z. `| rot(90,0,0)` lays it along the kit's z with profile (kit x, kit y) and station = kit z (a fuselage). Forma resamples every profile to `segs` points (default 24, which is coarse). Give every station the same point count.
+- **Placement.** `m.part(name, s.x, { anchor: 'world' })` keeps it in place. Under a pivot: `m.group('hinge', { at: hingePoint }); m.part('flap', s.flap, { parent: 'hinge', anchor: 'world' })`. Any other anchor re-centres it like a kit shape, so one Forma shape can be reused at several pivots.
+- **UVs and normals.** Box-projected meter UVs per face. Forma's normals are kept, so control smoothing in the script (`| smooth(angle=40)`, `| flat()`). Forma materials are ignored: give `color` etc. on `m.part`.
+- **Spec.** `npx forma-3d spec` prints the ~500-token language reference. `npx forma-3d spec --topic curves|deform|uv|scene|remesh` prints the topic sheets (run in the skill folder).
+
 ## beam
 
 `m.beam(name, a, b, { size = 0.04 | [w, d], round, sides, parent, color, ... })` draws a bar from world point `a` to world point `b`. Its node origin is at `a` and its local +Y points at `b`, so it can pivot at `a`. Any `part` material option works.
@@ -43,7 +54,8 @@ Shapes are three.js geometries, so `.scale(x, y, z)`, `.rotateY(rad)` and `.tran
 
 | Option | Meaning |
 |---|---|
-| `anchor` | which bbox point of the shape sits at the node origin (pivot): `center` `bottom` `top` `front` (+Z) `back` (−Z) `left` (−X) `right` (+X), or `none` (no re-centering). These are bbox sides on the axis, not the model's left/right. Rule: anchor = the side that touches the joint |
+| `anchor` | which bbox point of the shape sits at the node origin (pivot): `center` `bottom` `top` `front` (+Z) `back` (−Z) `left` (−X) `right` (+X), `none` (no re-centering), or `world` (the shape is already in model coordinates, e.g. from `m.forma`: it stays exactly where it is and only the node moves to the pivot). These are bbox sides on the axis, not the model's left/right. Rule: anchor = the side that touches the joint |
+| `flat: true \| false` | per-part override of the model's faceted shading. Forma shapes default to `false` (they carry Forma's normals: `smooth(angle=…)` / `flat()`) |
 | `offset: [x,y,z]` | extra shift of the shape relative to the pivot |
 | `geoRot: [x,y,z]` | rotate the shape (not the node) in degrees, before anchoring |
 | `color: '#hex'` | sRGB hex. The kit converts it to the linear factor glTF wants. Same color = shared material |

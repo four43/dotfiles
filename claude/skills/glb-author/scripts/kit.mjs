@@ -1,5 +1,6 @@
-// glb-author kit: build a GLB from code. Shapes come from three.js geometry; nodes, materials, skins and clips are
-// written with glTF-Transform. Conventions: meters, +Y up, the model's front faces +Z, origin at bottom-center.
+// glb-author kit: build a GLB from code. Shapes come from three.js geometry or from a Forma script (m.forma); nodes,
+// materials, skins and clips are written with glTF-Transform. Conventions: meters, +Y up, the model's front faces +Z,
+// origin at bottom-center (a spec "frame" can declare another front/ground, see SKILL.md).
 // Usage (from a <name>.model.mjs anywhere on disk):
 //   import { model } from '/abs/path/to/glb-author/scripts/kit.mjs';
 //   const m = model('cart');
@@ -7,7 +8,7 @@
 //   await m.write('cart.glb');
 import fs from 'node:fs';
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Document, NodeIO, Logger } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, KHRMaterialsUnlit } from '@gltf-transform/extensions';
 import { dedup, prune } from '@gltf-transform/functions';
@@ -33,6 +34,31 @@ export function png(width, height, pixel) {
     img.data[i] = c[0]; img.data[i + 1] = c[1]; img.data[i + 2] = c[2]; img.data[i + 3] = c[3] ?? 255;
   }
   return new Uint8Array(PNG.sync.write(img));
+}
+
+// ---- Forma (forma-3d, pure-Rust WASM): lofts, booleans, bevels, subsurf for smooth solids ----
+// Forma is Z-up. Its GLB export maps forma (x, y, z) -> kit (x, z, -y), so m.forma() returns kit-frame geometry
+// and fp() writes a kit-frame point the way a Forma script wants it: kit (x, y, z) -> forma (x, -z, y).
+let formaEngine;
+const formaNum = n => { const t = (+n).toFixed(5); return t.includes('.') ? t.replace(/0+$/, '').replace(/\.$/, '') : t; };
+export const fp = (x, y, z) => `(${formaNum(x)}, ${formaNum(-z)}, ${formaNum(y)})`;
+// Box-projected UVs in meters, per face (so a face never smears across two projection planes). Keeps the
+// geometry's own normals (Forma's smooth()/flat() choice).
+function boxUV(g) {
+  const out = g.index ? g.toNonIndexed() : g.clone(), P = out.attributes.position, uv = new Float32Array(P.count * 2);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
+  for (let t = 0; t < P.count; t += 3) {
+    a.fromBufferAttribute(P, t); b.fromBufferAttribute(P, t + 1); c.fromBufferAttribute(P, t + 2);
+    n.subVectors(c, b).cross(b.clone().sub(a)).set(Math.abs(n.x), Math.abs(n.y), Math.abs(n.z));
+    for (let k = 0; k < 3; k++) {
+      const x = P.getX(t + k), y = P.getY(t + k), z = P.getZ(t + k);
+      const [u, v] = n.x >= n.y && n.x >= n.z ? [z, y] : n.y >= n.z ? [x, z] : [x, y];
+      uv[(t + k) * 2] = u; uv[(t + k) * 2 + 1] = v;
+    }
+  }
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  // the per-face split above triples the vertices; share again every corner whose position, normal and uv all match
+  return mergeVertices(out, 1e-6);
 }
 
 export function model(name, { flat = true } = {}) {
@@ -99,9 +125,12 @@ export function model(name, { flat = true } = {}) {
     return out;
   }
 
-  function primitive(geo, mat, skinData) {
-    let g = dropDegenerate(geo.index && flat ? geo.toNonIndexed() : geo.clone());
-    if (flat || !g.attributes.normal) { g.deleteAttribute('normal'); g.computeVertexNormals(); }
+  function primitive(geo, mat, skinData, isFlat = flat) {
+    // Forma solids keep their sliver triangles: they carry Forma's own normals, and dropping one opens a T-junction
+    const keepSlivers = geo.userData?.forma && !isFlat;
+    let g = geo.index && isFlat ? geo.toNonIndexed() : geo.clone();
+    if (!keepSlivers) g = dropDegenerate(g);
+    if (isFlat || !g.attributes.normal) { g.deleteAttribute('normal'); g.computeVertexNormals(); }
     const prim = doc.createPrimitive().setMaterial(mat)
       .setAttribute('POSITION', acc('VEC3', new Float32Array(g.attributes.position.array)))
       .setAttribute('NORMAL', acc('VEC3', new Float32Array(g.attributes.normal.array)));
@@ -123,7 +152,7 @@ export function model(name, { flat = true } = {}) {
     const b = g.boundingBox, c = b.getCenter(new THREE.Vector3());
     const ax = { center: [c.x, c.y, c.z], bottom: [c.x, b.min.y, c.z], top: [c.x, b.max.y, c.z],
       back: [c.x, c.y, b.min.z], front: [c.x, c.y, b.max.z], left: [b.min.x, c.y, c.z], right: [b.max.x, c.y, c.z] }[anchor];
-    if (!ax) fail(`anchor "${anchor}" must be center|bottom|top|front|back|left|right|none`);
+    if (!ax) fail(`anchor "${anchor}" must be center|bottom|top|front|back|left|right|none|world`);
     g.translate(-ax[0], -ax[1], -ax[2]);
     if (offset) g.translate(...vec3(offset, 'offset'));
     return g;
@@ -157,7 +186,7 @@ export function model(name, { flat = true } = {}) {
   // per-part UV choice: uv 'fit' = three.js 0..1 per face (decals); uvScale = UV units per meter (a texture repeats every 1/uvScale m)
   function chooseUV(nm, g, { uv = 'meters', uvScale = 1 } = {}) {
     if (!['meters', 'fit'].includes(uv)) fail(`${nm}: uv "${uv}" must be 'meters' or 'fit'`);
-    if (uv === 'fit') { if (!g.attributes.uvFit) fail(`${nm}: uv 'fit' needs box/cyl/cone/sphere/torus/lathe (extrude and wedge UVs are always meters)`); g.setAttribute('uv', g.attributes.uvFit); }
+    if (uv === 'fit') { if (!g.attributes.uvFit) fail(`${nm}: uv 'fit' needs box/cyl/cone/sphere/torus/lathe (extrude, wedge and Forma UVs are always meters)`); g.setAttribute('uv', g.attributes.uvFit); }
     else if (uvScale !== 1) { const a = g.attributes.uv.clone(); for (let i = 0; i < a.count; i++) a.setXY(i, a.getX(i) * uvScale, a.getY(i) * uvScale); g.setAttribute('uv', a); }
     g.deleteAttribute('uvFit');
     return g;
@@ -183,6 +212,48 @@ export function model(name, { flat = true } = {}) {
       return g.rotateY(Math.PI / 2).translate(-w / 2, -h / 2, 0);
     },
 
+    /**
+     * Run a Forma-Pipe script (see SKILL.md "Smooth shapes with Forma") and return { partName: geometry } for every
+     * named part (names starting with _ are Forma-local helpers and are not returned). Geometry is in the KIT frame
+     * at the coordinates the script built it, with meter UVs and Forma's normals; place it with
+     * m.part(name, shapes.x, { anchor: 'world' }) so it stays where it was built, or with any other anchor.
+     * Write kit-frame points into the script with fp(x, y, z). strict (default) rejects non-watertight results.
+     */
+    async forma(script, { strict = true } = {}) {
+      if (typeof script !== 'string' || !script.trim()) fail('forma(script): script must be a non-empty Forma-Pipe string');
+      if (!formaEngine) {
+        let lib; try { lib = await import('forma-3d'); } catch { fail('forma-3d is not installed: run `npm install` in the glb-author skill folder'); }
+        formaEngine = await lib.loadForma();
+      }
+      const session = formaEngine.createSession();
+      let bytes;
+      try { session.eval(script, { strict }); bytes = session.exportSceneBytes('glb'); }
+      catch (e) {
+        const hint = /non-manifold|watertight|invariant/i.test(e.message) ? ' (strict rejects non-watertight parts; booleans on thin or mirrored lofts are the usual cause: build the pieces as adjoining lofts instead)' : '';
+        fail(`forma: ${e.message}${hint}`);
+      }
+      finally { session.free(); }
+      const fdoc = await io.readBinary(bytes), out = {};
+      for (const node of fdoc.getRoot().listNodes()) {
+        const mesh = node.getMesh(); if (!mesh) continue;
+        const M = new THREE.Matrix4().fromArray(node.getWorldMatrix()), geos = [];
+        for (const prim of mesh.listPrimitives()) {
+          const g = new THREE.BufferGeometry(), pos = prim.getAttribute('POSITION'), nrm = prim.getAttribute('NORMAL'), idx = prim.getIndices();
+          g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos.getArray()), 3));
+          if (nrm) g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nrm.getArray()), 3));
+          if (idx) g.setIndex(Array.from(idx.getArray()));
+          g.applyMatrix4(M);
+          geos.push(g);
+        }
+        const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos);
+        if (!merged.attributes.normal) merged.computeVertexNormals();
+        const g = boxUV(merged);
+        g.userData.forma = true;
+        out[node.getName()] = g;
+      }
+      return new Proxy(out, { get: (o, k) => (typeof k !== 'string' || k in o || k === 'then' ? o[k] : fail(`forma: no part "${k}". Parts: ${Object.keys(o).join(', ')} (names starting with _ are not exported)`)) });
+    },
+
     node: nodeOf,
     material, texture, png,
 
@@ -195,6 +266,9 @@ export function model(name, { flat = true } = {}) {
     /**
      * Mesh part. The node origin is the pivot: place it with `at` (parent-local) or `world`, then `anchor` says which
      * side of the shape touches that pivot (e.g. a leg hanging from the hip: anchor 'top').
+     * anchor 'world': the shape is already in model (world) coordinates, e.g. from m.forma(); it stays exactly there
+     * and only the node moves to the pivot (an aileron built in place, hinged at its leading edge).
+     * flat: true|false overrides the model's flat shading for this part (Forma shapes default to their own normals).
      * opts: parent, at | world, rot [deg], scale, anchor, offset, geoRot [deg, rotates the shape not the node],
      *       color '#hex' | material, map (texture), roughness, metalness, opacity, unlit, doubleSided, extras,
      *       uv 'meters' (default: 1 UV unit = 1 m, no stretch) | 'fit' (each face 0..1, for decals), uvScale (UV units per meter)
@@ -202,7 +276,11 @@ export function model(name, { flat = true } = {}) {
     part(nm, geo, o = {}) {
       if (!geo?.isBufferGeometry) fail(`${nm}: second argument must be a shape (m.box(...), m.cyl(...), ...)`);
       const n = newNode(nm, o);
-      return n.setMesh(doc.createMesh(nm).addPrimitive(primitive(chooseUV(nm, placeGeometry(geo, o), o), matFor(o))));
+      const inWorld = o.anchor === 'world';
+      const g = placeGeometry(geo, inWorld ? { ...o, anchor: 'none' } : o);
+      if (inWorld) g.applyMatrix4(worldMatrix(n).invert());
+      const isFlat = o.flat ?? (geo.userData?.forma ? false : flat);
+      return n.setMesh(doc.createMesh(nm).addPrimitive(primitive(chooseUV(nm, g, o), matFor(o), null, isFlat)));
     },
 
     /**

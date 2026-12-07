@@ -3,7 +3,7 @@
 // Prints PASS or FAIL lines with codes; exits 1 on any FAIL. WARN lines don't fail but each needs a reason to keep.
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { readDoc, findSpec, sceneBox, nodeBox, wm, tris, drawnTris, loadThree, posedBox, nearest, uvStretch, NAME, f2, v3, THREE } from './lib.mjs';
+import { readDoc, findSpec, frameOf, zFight, sceneBox, nodeBox, wm, tris, drawnTris, loadThree, posedBox, nearest, uvStretch, NAME, f2, v3, THREE } from './lib.mjs';
 
 const args = process.argv.slice(2);
 const file = args.find(a => !a.startsWith('--') && args[args.indexOf(a) - 1] !== '--spec');
@@ -12,6 +12,7 @@ const specArg = args.includes('--spec') ? args[args.indexOf('--spec') + 1] : und
 const found = findSpec(file, specArg);
 if (specArg && !found) { console.error(`spec not found: ${specArg}`); process.exit(2); }
 const spec = found?.spec;
+const frame = frameOf(spec);
 
 const fails = [], warns = [], notes = [];
 const FAIL = (code, msg) => fails.push(`FAIL [${code}] ${msg}`);
@@ -78,6 +79,8 @@ for (const mesh of root.listMeshes()) for (const [pi, p] of mesh.listPrimitives(
   }
 }
 
+for (const z of zFight(doc)) FAIL('Z_FIGHT', `${z.a} and ${z.b}: ${f2(z.area)} m² of coplanar faces with different materials near ${v3(z.at)}; they flicker. Usually a paint/glass skin shares an end cap or face with the body: grow the skin past the body's ends too (lofts: move the first/last station out), or delete the hidden face. Check with look.mjs --zoom ${z.a} --tile 700`);
+
 for (const n of root.listNodes()) {
   if (!n.getSkin()) continue;
   if (n.getParentNode()) FAIL('SKIN_NOT_ROOT', `skinned mesh "${n.getName()}" must be a direct child of the scene (it is under "${n.getParentNode().getName()}")`);
@@ -101,8 +104,10 @@ for (const a of root.listAnimations()) {
 const box = sceneBox(doc), size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3());
 notes.push(`rest bbox: ${f2(size.x)} x ${f2(size.y)} x ${f2(size.z)} m, bottom y=${f2(box.min.y)}, center x=${f2(ctr.x)} z=${f2(ctr.z)}`);
 const grounded = spec?.grounded ?? true;
-if (grounded && Math.abs(box.min.y) > 0.01) (spec ? FAIL : WARN)('NOT_GROUNDED', `lowest point is y=${f2(box.min.y)}; the origin should be at the bottom (set "grounded": false in the spec for floating things)`);
-if (Math.abs(ctr.x) > 0.2 * Math.max(size.x, 0.1) || Math.abs(ctr.z) > 0.2 * Math.max(size.z, 0.1)) WARN('OFF_CENTER', `bbox center is x=${f2(ctr.x)} z=${f2(ctr.z)}; origin should be bottom-center (fine if a tongue/tail/head sticks out on purpose)`);
+for (const e of frame.errs) FAIL('BAD_FRAME', e);
+const G = frame.ground;
+if (grounded && Math.abs(box.min.y - G) > 0.01) (spec ? FAIL : WARN)('NOT_GROUNDED', `lowest point is y=${f2(box.min.y)}; it should sit on the ground at y=${f2(G)} (${G ? 'spec frame.ground' : 'origin at the bottom'}; set "grounded": false in the spec for floating things, or "frame": { "ground": <y> } if the game's origin is not at the bottom)`);
+if (frame.origin !== 'any' && (Math.abs(ctr.x) > 0.2 * Math.max(size.x, 0.1) || Math.abs(ctr.z) > 0.2 * Math.max(size.z, 0.1))) WARN('OFF_CENTER', `bbox center is x=${f2(ctr.x)} z=${f2(ctr.z)}; origin should be bottom-center (fine if a tongue/tail/head sticks out on purpose; a game-defined origin: spec "frame": { "origin": "any" })`);
 
 for (const m of root.listMaterials()) {
   if (m.getMetallicFactor() >= 0.5 && !m.getMetallicRoughnessTexture() && !m.getExtension('KHR_materials_unlit'))
@@ -155,7 +160,7 @@ if (gltf) {
 
 // ---------- 4. spec ----------
 if (spec) {
-  notes.push(`spec: ${found.path}`);
+  notes.push(`spec: ${found.path}${spec.frame ? ` (frame: front ${frame.front}, ground y=${f2(G)}, origin ${frame.origin})` : ''}`);
   const tol = spec.tolerance ?? 0.1;
   if (spec.size) ['x', 'y', 'z'].forEach((ax, i) => {
     const want = spec.size[i], got = size[ax];
@@ -174,7 +179,7 @@ if (spec) {
     if (!n) { FAIL('MISSING_NODE', `contact "${nm}" not found`); continue; }
     const b = new THREE.Box3(); n.traverse(c => { if (c.getMesh()) b.union(nodeBox(c)); });
     if (b.isEmpty()) FAIL('CONTACT', `"${nm}" has no mesh under it`);
-    else if (Math.abs(b.min.y) > 0.003) FAIL('CONTACT', `"${nm}" lowest point y=${f2(b.min.y)} m; it should touch the ground (y=0). A cylinder laid on its side touches with a corner only if sides is a multiple of 4`);
+    else if (Math.abs(b.min.y - G) > 0.003) FAIL('CONTACT', `"${nm}" lowest point y=${f2(b.min.y)} m; it should touch the ground (y=${f2(G)}). A cylinder laid on its side touches with a corner only if sides is a multiple of 4`);
   }
   const clips = new Map(root.listAnimations().map(a => [a.getName(), a]));
   for (const [nm, c] of Object.entries(spec.clips ?? {})) {

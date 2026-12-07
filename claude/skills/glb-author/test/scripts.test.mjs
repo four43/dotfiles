@@ -19,7 +19,7 @@ function build(template, out) {
   return path.join(tmp, out);
 }
 
-for (const [t, glb] of [['prop.model.mjs', 'wagon.glb'], ['critter.model.mjs', 'pig.glb'], ['skinned.model.mjs', 'scarecrow.glb']]) {
+for (const [t, glb] of [['prop.model.mjs', 'wagon.glb'], ['critter.model.mjs', 'pig.glb'], ['skinned.model.mjs', 'scarecrow.glb'], ['forma.model.mjs', 'bushplane.glb']]) {
   test(`${t} builds and validates`, () => {
     const r = run('validate.mjs', build(t, glb));
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -100,4 +100,74 @@ test('showcase.mjs bundles models into the viewer', () => {
   const data = JSON.parse(js.replace(/^window\.GLB_MODELS = /, '').replace(/;\s*$/, ''));
   assert.deepEqual(data.groups.map(g => g.group), ['Animals', 'Props']);
   assert.ok(data.data['pig.glb'].length > 1000 && data.groups[0].items[0].verdict.startsWith('PASS'));
+});
+
+test('forma: fp() round-trips into the kit frame; anchor world keeps geometry in place under a pivot', async () => {
+  const { model, fp } = await import(path.join(SKILL, 'scripts', 'kit.mjs'));
+  const m = model('fm');
+  // a box built at kit (1, 2, 3), 0.2 wide (x), 0.4 deep (kit z), 0.6 tall (kit y): Forma box(x, kitZ, kitY)
+  const s = await m.forma(`b = box(0.2, 0.4, 0.6, at=${fp(1, 2, 3)})\n_helper = box(1, 1, 1)`);
+  assert.deepEqual(Object.keys(s), ['b'], '_helper must stay inside Forma');
+  s.b.computeBoundingBox();
+  const { min, max } = s.b.boundingBox, near = (a, b) => Math.abs(a - b) < 1e-4;
+  assert.ok(near(min.x, 0.9) && near(max.x, 1.1) && near(min.y, 1.7) && near(max.y, 2.3) && near(min.z, 2.8) && near(max.z, 3.2), `bbox ${JSON.stringify([min, max])}`);
+  assert.ok(s.b.attributes.uv, 'Forma geometry gets meter UVs');
+  assert.throws(() => s.nope, /no part "nope". Parts: b/);
+  m.group('hinge', { at: [1, 2, 2.8] });
+  m.part('flap', s.b, { parent: 'hinge', anchor: 'world' });
+  const pos = m.node('flap').getMesh().listPrimitives()[0].getAttribute('POSITION');
+  assert.ok(near(pos.getMin([])[2], 0) && near(pos.getMax([])[2], 0.4), 'geometry offset by the pivot so it stays put in the world');
+  await assert.rejects(m.forma('x = box(1, 1, 1) | cut(nope)'), /forma: line 1: unknown identifier/);
+});
+
+test('spec frame: ground and front for a game that is not bottom-center +Z', async () => {
+  const { model } = await import(path.join(SKILL, 'scripts', 'kit.mjs'));
+  const m = model('framed');
+  m.part('hull', m.box(1, 0.5, 3), { at: [0, -1, 0], anchor: 'bottom' });        // stands on y=-1
+  m.part('nose', m.cone(0.2, 0.5, 8), { at: [0, -0.6, -1.75], geoRot: [-90, 0, 0] }); // nose toward -Z
+  const glb = path.join(tmp, 'framed.glb'); await m.write(glb);
+  let r = run('validate.mjs', glb);
+  assert.match(r.stdout, /\[NOT_GROUNDED\]/);
+  fs.writeFileSync(path.join(tmp, 'framed.spec.json'), JSON.stringify({ frame: { front: '-z', ground: -1, origin: 'any' }, size: [1, 0.6, 3.5] }));
+  r = run('validate.mjs', glb);
+  assert.equal(r.status, 0, r.stdout);
+  assert.doesNotMatch(r.stdout, /NOT_GROUNDED|OFF_CENTER/);
+  fs.writeFileSync(path.join(tmp, 'framed.spec.json'), JSON.stringify({ frame: { front: 'nose' } }));
+  assert.match(run('validate.mjs', glb).stdout, /\[BAD_FRAME\] frame.front "nose"/);
+  fs.writeFileSync(path.join(tmp, 'framed.spec.json'), JSON.stringify({ frame: { front: '-z', ground: -1 } }));
+  const l = run('look.mjs', glb, '--view', 'front', '--out', path.join(tmp, 'framed.png'));
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+});
+
+test('Z_FIGHT: an overlay skin sharing an end cap fails; the same shape partitioned passes', async () => {
+  const { model, fp } = await import(path.join(SKILL, 'scripts', 'kit.mjs'));
+  // body 2 m long (z -1..1); overlay = the body grown 2 cm in x/y but with the SAME z ends -> coplanar end caps
+  const overlay = model('zf_overlay');
+  let s = await overlay.forma(`body = box(1, 2, 1, at=${fp(0, 0.5, 0)})\n_skin = box(1.04, 2, 1.04, at=${fp(0, 0.5, 0)})\npaint = _skin | intersect(box(2, 3, 0.4, at=${fp(0, 0.2, 0)}))`);
+  overlay.part('body', s.body, { anchor: 'world', color: '#ffcc00' });
+  overlay.part('paint', s.paint, { anchor: 'world', color: '#cc2200' });
+  const a = path.join(tmp, 'zf_overlay.glb'); await overlay.write(a);
+  assert.match(run('validate.mjs', a).stdout, /\[Z_FIGHT\] body and paint/);
+  // partition: body minus the band, band = body ∩ band; they meet back-to-back and tile the surface
+  const part = model('zf_partition');
+  s = await part.forma(`_b = box(1, 2, 1, at=${fp(0, 0.5, 0)})\n_band = box(2, 3, 0.4, at=${fp(0, 0.2, 0)})\nbody = _b | cut(_band)\npaint = _b | intersect(_band)`);
+  part.part('body', s.body, { anchor: 'world', color: '#ffcc00' });
+  part.part('paint', s.paint, { anchor: 'world', color: '#cc2200' });
+  const b = path.join(tmp, 'zf_partition.glb'); await part.write(b);
+  assert.doesNotMatch(run('validate.mjs', b).stdout, /Z_FIGHT/);
+});
+
+test('Forma shapes come back indexed (shared corners), not one vertex per triangle corner', async () => {
+  const { model } = await import(path.join(SKILL, 'scripts', 'kit.mjs'));
+  const s = await model('ix').forma('ball = sphere(1, segs=24) | smooth(angle=60)');
+  const g = s.ball, tris = g.index.count / 3;
+  assert.ok(g.index && g.attributes.position.count < tris * 1.5, `${g.attributes.position.count} verts for ${tris} tris`);
+});
+
+test('look --tile renders bigger tiles', async () => {
+  const { PNG } = await import('pngjs');
+  const out = path.join(tmp, 'tile.png');
+  const r = run('look.mjs', path.join(tmp, 'pig.glb'), '--view', 'front', '--tile', '700', '--out', out);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(PNG.sync.read(fs.readFileSync(out)).width >= 700);
 });

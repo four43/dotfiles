@@ -7,6 +7,7 @@
     "@gltf-transform/core": "^4.5.1",
     "@gltf-transform/extensions": "^4.5.1",
     "@gltf-transform/functions": "^4.5.1",
+    "forma-3d": "0.4.5",
     "gltf-validator": "^2.0.0-dev.3.10",
     "pixelmatch": "^7.1.0",
     "playwright": "1.64",

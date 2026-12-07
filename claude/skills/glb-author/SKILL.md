@@ -1,11 +1,11 @@
 ---
 name: glb-author
-description: Use when making, rigging, animating, editing, fixing or inspecting a 3D model, .glb or .gltf asset for three.js or a web game (props, vehicles, animals, characters, buildings), including multi-mesh hierarchies, pivots, attachment sockets/empties, textures, bones/skins and animation clips, or when a GLB loads wrong (renders black or inside-out, nodes renamed, clips not playing, sockets missing, model floating or facing backwards).
+description: Use when making, rigging, animating, editing, fixing or inspecting a 3D model, .glb or .gltf asset for three.js or a web game (props, vehicles, animals, characters, buildings), including smooth curved bodies built with Forma (lofts, booleans, bevels), multi-mesh hierarchies, pivots, attachment sockets/empties, textures, bones/skins and animation clips, or when a GLB loads wrong (renders black or inside-out, nodes renamed, clips not playing, sockets missing, model floating or facing backwards, or which axis is up/forward in an engine).
 ---
 
 # glb-author
 
-Treat the GLB as **compiled output**. The source is a `<name>.model.mjs` script that builds the model with the kit (three.js shapes + glTF-Transform). Every build is checked twice:
+Treat the GLB as **compiled output**. The source is a `<name>.model.mjs` script that builds the model with the kit (three.js shapes, or Forma for smooth solids, + glTF-Transform). Every build is checked twice:
 
 - **Scripts check the facts:** names, weights, normals, size, track bindings, loop seams, ground contact.
 - **You check the look in rendered PNGs:** silhouette, proportions, whether the motion reads.
@@ -27,15 +27,32 @@ Chromium comes from Playwright's cache. If look.mjs says no Chromium was found, 
 ## Conventions (every model)
 
 - **Units:** meters.
-- **Axes:** +Y up. The model's **front faces +Z**, so **+X is the model's LEFT**.
+- **Axes:** +Y up. The model's **front faces +Z**, so **+X is the model's LEFT**. This is glTF's own rule (see *Axes in engines and tools*).
 - **Origin:** bottom-center. The lowest point sits at y=0, centered in x and z.
+- **A game with its own frame wins.** If the game already loads models another way (an aircraft facing −Z with its origin at the centre of gravity, wheels at y=−1.27), build to the game and declare it in the spec's `frame` (section 1). validate and look then check and render against it. Don't fight a working game contract.
 - **Names:** `A-Z a-z 0-9 _ -` only, and unique. three.js strips `. : / [ ]` and spaces, so `Arm.L` becomes `ArmL` and lookups and clips break. Use `Arm_L`, `wheel_FL`, `Socket_Hitch`.
 - **Pivots:** every part that moves is (or hangs from) a node whose **origin is the joint**: hinge, axle, hip, neck. Animation rotates that node. `anchor` = **the side of the shape that touches the joint**: a leg hanging from a hip is `'top'`, a tail sticking out the back is `'front'`, a lid hinged at its back edge is `'back'`.
 - **Sockets:** empty nodes named `Socket_<Thing>`, made with `m.socket()`. Game code finds them with `getObjectByName`.
 - **Rigging:** rigid parts → node rig, no skin (wheels, doors, arms, most low-poly animals). Skin only when one continuous surface must bend.
 - **Colors:** flat material colors per part. Texture only when asked for, or when a pattern is needed (planks, straw, a face).
 - **UVs:** every mesh has UVs (`TEXCOORD_0`), even untextured ones, so a texture can be added later. Kit shapes come in **meters** (1 UV unit = 1 m): square texels, the same density on every part, no stretch. `uvScale` sizes a pattern. `uv: 'fit'` (each face 0..1) is only for a decal on one face. `UV_STRETCH` and `--sheet uv` catch distortion.
-- **Shading:** `model(name)` is faceted low-poly. Use `model(name, { flat: false })` for smooth round things (snakes, fruit, skinned tubes).
+- **Shading:** `model(name)` is faceted low-poly. Use `model(name, { flat: false })` for smooth round things (snakes, fruit, skinned tubes). Forma shapes keep their own smooth normals per part.
+
+### Axes in engines and tools
+
+| Tool | Handedness | Up | Model front | Notes |
+|---|---|---|---|---|
+| **glTF 2.0** | right | +Y | **+Z** | The spec says the front of an asset faces +Z. Units are meters. |
+| **three.js** | right | +Y | +Z (as loaded) | Loads glTF unchanged. Cameras look down **−Z**. `Object3D.lookAt` points a mesh's +Z at the target. Many games therefore fly or drive along −Z: that's a game choice, so declare it in `frame`. |
+| **Babylon.js** | left (default) | +Y | +Z | The glTF loader adds a `__root__` node that converts handedness. |
+| **Godot 4** | right | +Y | +Z for imported models | `Vector3.FORWARD` is −Z (cameras, `look_at`). Godot 4.3+ adds `Vector3.MODEL_FRONT` = +Z for assets. |
+| **Unity** | left | +Y | +Z | glTF importers convert handedness. |
+| **Unreal** | left | **+Z** | **+X** | Units are centimeters. The importer converts. |
+| **Blender** | right | **+Z** | **−Y** (Front view looks along +Y) | The glTF exporter's "+Y Up" option converts. |
+| **Forma** | right | **+Z** | (no rule) | Its GLB export maps Forma (x, y, z) → glTF (x, z, −y). Use `fp()` (Forma section). |
+| **Flight dynamics** (body axes) | right | **−Z** (z down) | +X | x forward, y right, z down. Convert in code, never in the asset. |
+
+Rule: **assets follow glTF (+Y up, front +Z)** unless a game contract already says otherwise. Any rotation between the asset and the game lives in one place in game code, not baked differently into each model.
 
 ## Workflow
 
@@ -47,7 +64,8 @@ Copy this checklist and track it:
 - [ ] 3 CHECK  node $SKILL/scripts/validate.mjs <name>.glb   -> fix until PASS
 - [ ] 4 LOOK   node $SKILL/scripts/look.mjs <name>.glb (+ --sheet diag, + --sheet uv if textured, + --sheet anim per clip); Read every PNG
 - [ ] 5 JUDGE  answer each spec check Yes/No/Unclear citing a tile; fix Nos at node level; repeat 2-5
-- [ ] 6 HAND OFF  publish the showcase viewer, list kept WARNs with reasons, give the game-code snippet
+- [ ] 6 Z-FIGHT  validate has no [Z_FIGHT]; then look --zoom <part> --tile 700 at every seam where two colours meet (paint lines, caps, tips, decals) and Read it
+- [ ] 7 HAND OFF  publish the showcase viewer, list kept WARNs with reasons, give the game-code snippet
 ```
 
 **Pass order:**
@@ -89,6 +107,7 @@ Use them to:
   "contacts": ["tire_FL", "tire_FR", "tire_BL", "tire_BR"],
   "clips": { "Roll": { "duration": 1, "loop": true, "moves": ["wheel_FL"] } },
   "budget": { "tris": 3000, "materials": 8, "textureSize": 256, "kb": 300 },
+  "frame": { "front": "+z", "ground": 0, "origin": "bottom-center" },
   "checks": [
     "FRONT tile: the hitch tongue points toward the camera",
     "LEFT tile: four wheels touch the grid line, none float",
@@ -100,7 +119,8 @@ Use them to:
 
 - Work out `size` from the numbers you plan to build with (wheel radius, body height, …), not by guessing.
 - `size` is the x, y, z extent in meters.
-- `contacts` lists parts that must touch y=0: wheels, feet, legs. The model-wide ground check passes if *anything* touches, so a wheel can float 5 mm unnoticed without this.
+- `frame` is optional (defaults shown). For a game with its own convention set `front` (`+z` `-z` `+x` `-x`), `ground` (the y the model stands on) and `origin: "any"` (no bottom-center warning). validate measures grounding and `contacts` from `ground`. look turns the model so its front faces the FRONT tile and draws the grid at `ground`. Tile labels then mean the model's own front, left and so on. `--front -z` overrides it for one render.
+- `contacts` lists parts that must touch the ground (y=0, or `frame.ground`): wheels, feet, legs. The model-wide ground check passes if *anything* touches, so a wheel can float 5 mm unnoticed without this.
 - `tolerance` is a **fraction** of each axis (0.1 = ±10%). It can be one number or `[x, y, z]`, and is never tighter than 1 cm.
 - `checks` are yes/no questions written **before** you render. Name the tile each one is judged from, and make each one observable.
 - Side tiles are mirror images of each other. The tile label says where the front is (`front is <-`), so phrase checks with "front end" and "back end", not screen left or right.
@@ -113,6 +133,7 @@ Start from a template in `$SKILL/templates/`:
 - `prop.model.mjs`: rigid parts, wheels on pivots, sockets, generated texture, clip.
 - `critter.model.mjs`: node-rigged animal with Walk and Idle.
 - `skinned.model.mjs`: one bending skinned mesh, rigid parts on bones, clip.
+- `forma.model.mjs`: vehicle with a smooth Forma body (lofted fuselage, bevelled wing and tail), control surfaces hinged in place, wheels, prop, sockets, clips. Start here for anything curved (aircraft, cars, boats, rounded furniture).
 
 Copy it next to the game's models. Change the import to the absolute path of `$SKILL/scripts/kit.mjs`. Put dimensions in named constants at the top, and derive every position from them.
 
@@ -120,7 +141,8 @@ Copy it next to the game's models. Change the import to the absolute path of `$S
 |---|---|
 | `const m = model('name')` | new model; root node `name` |
 | `m.box(w,h,d)` `m.cyl(rTop,rBot,h,sides)` `m.cone(r,h,sides)` `m.sphere(r)` `m.torus(r,tube)` `m.lathe([[r,y],...])` `m.extrude([[x,y],...], depth)` `m.wedge(w,h,d)` | shapes (three.js geometry) |
-| `m.part(name, shape, {parent, at\|world, rot, anchor, geoRot, color, map, ...})` | mesh node. `at` = parent-local, `world` = world position, `rot` = node degrees, `anchor` = side of the shape on the node origin (`center` `bottom` `top` `front`=+Z `back`=−Z `left`=−X `right`=+X `none`=leave the shape where it is), `geoRot` = rotate the shape only (e.g. `[0,0,90]` lays a cylinder along X) |
+| `const s = await m.forma(script)` + `fp(x,y,z)` | smooth solids from a Forma-Pipe script: `{ partName: shape }` in the kit frame, built where the script put them. `fp` writes a kit point for the script. See *Smooth shapes with Forma* |
+| `m.part(name, shape, {parent, at\|world, rot, anchor, geoRot, color, map, flat, ...})` | mesh node. `at` = parent-local, `world` = world position, `rot` = node degrees, `anchor` = side of the shape on the node origin (`center` `bottom` `top` `front`=+Z `back`=−Z `left`=−X `right`=+X `none`=leave the shape where it is relative to the node, `world`=the shape is in model coordinates: keep it exactly there and only move the node, which is how a hinge is put on a part built in place), `geoRot` = rotate the shape only (e.g. `[0,0,90]` lays a cylinder along X), `flat` = per-part shading override |
 | `m.beam(name, worldA, worldB, {size, round, parent, color})` | bar from point A to point B (rails, struts, braces, axles); pivots at A |
 | `m.group(name, {parent, at\|world, rot})` | empty pivot node |
 | `m.socket(name, {parent, at\|world})` | empty attachment node (`userData.socket = true`) |
@@ -134,6 +156,33 @@ Copy it next to the game's models. Change the import to the absolute path of `$S
 
 The kit throws on bad names, duplicates, unknown parents, loop clips whose first and last keys differ, and keys out of range. It splits rotations over 90° into extra keys so slerp can't take a shortcut. Full options and raw glTF-Transform escape hatches: `references/kit-api.md`.
 
+### Smooth shapes with Forma
+
+Kit primitives make faceted, blocky shapes. For anything that should read as curved (a fuselage, cowling, hull, car body, wheel spat, rounded wing), write those solids in [Forma](https://github.com/wrong-nebula/forma) and let the kit do everything else. Forma (`forma-3d`, a pinned WASM dependency of the skill) does lofts, booleans, bevels, subdivision, sweeps and revolves, and every result is checked watertight. The kit does what Forma can't: pivots, sockets, clips, materials, meter UVs and validation.
+
+```js
+import { model, fp } from '/abs/path/glb-author/scripts/kit.mjs';
+const s = await m.forma(`
+body = loft([...], segs=48) | rot(90,0,0) | smooth(angle=40)
+wing = box(7, 1.2, 0.15, at=${fp(0, 1.57, 0)}) | bevel(all, 0.05, segs=2) | smooth(angle=40)
+elevator = box(2.2, 0.3, 0.05, at=${fp(0, 1.05, -2.7)}) | bevel(all, 0.02, segs=2)
+_cutter = box(...)                       // _names stay inside Forma
+`);
+m.part('wing', s.wing, { anchor: 'world', color: '#f2f0ea' });               // stays where it was built
+m.group('elevator_hinge', { at: [0, 1.05, -2.55] });                        // pivot ON the hinge line
+m.part('elevator', s.elevator, { parent: 'elevator_hinge', anchor: 'world' }); // swings about the hinge
+```
+
+- **Language:** run `npx forma-3d spec` in `$SKILL` for the ~500-token reference, and `--topic curves|deform|uv|scene` for more. Prims: `box cyl cone sphere torus pipe revolve extrude2d loft sweep tube`. Ops: `add cut intersect bevel shell subsurf smooth move rot scale`.
+- **Frames:** Forma is Z-up. Write every kit-frame point as `${fp(x, y, z)}`. A Forma `box(sx, sy, sz)` is (kit x, kit **z** depth, kit **y** height). A loft runs along Forma z: `| rot(90,0,0)` lays it along the kit's z with profile (kit x, kit y) and station = kit z.
+- **Lofts:** generate the profiles in JS (a superellipse section function: see the template). Every station needs the same point count. **Always pass `segs=48`**: the default resamples profiles to 24 points and the body goes coarse.
+- **Paint and glass: partition, don't overlay.** Cut the one solid with a region (a box, or a side-view `extrude2d` prism swept across x): `body = _solid | cut(_region)` and `paint = _solid | intersect(_region)`. The pieces tile the surface exactly: flush, crisp edge at the paint line, nothing drawn twice, nothing coplanar. An inflated overlay copy (grown 1–3 cm and intersected) draws the hidden body under it, stands proud with a lip, and **z-fights** wherever a face coincides, typically the loft's flat end caps. Use an overlay only for parts meant to stand proud or to move (a door panel that opens, a raised strip). When you do, push the overlay's first and last loft stations out by the same amount you grew it.
+- **Keep prism vertices off loft stations.** A region whose outline has a vertex at exactly a station's z (a paint line sampled at the stations) gives coincident vertices. `intersect` may pass while `cut` fails strict. Sample the line between stations, or offset it by a few cm.
+- **Booleans are the fragile part.** `cut` and `intersect` on thin solids (an 8 mm trailing edge), on mirrored lofts, or on thin shells often fail strict with `non-manifold result`. Build colour splits and tips as **adjoining lofts** (stations 0..split and split..tip) instead of cutting one solid in two. Booleans of a big solid with a simple prism are fine.
+- **Mirrored parts:** generate the right side from the same JS function with x negated and stations re-sorted ascending. Don't use Forma `mirror`.
+- **Interior cameras:** a region that spans the body (a glass band across the cabin) makes solid pieces whose cut faces sit inside the cabin. If the game puts a camera inside the model, keep regions on the outer wall (two side prisms, |x| > the cabin half-width less ~0.2 m), or drop their inward-facing triangles in a post-step.
+- **Look early:** Forma errors throw `[kit] forma: line N: …` with the script line. Only named parts come back. A typo in `s.name` throws with the list of names.
+
 ## 3–4. Check and look
 
 ```bash
@@ -146,14 +195,22 @@ node $SKILL/scripts/look.mjs wagon.glb --sheet anim --clip Roll [--view front] [
 node $SKILL/scripts/look.mjs wagon.glb --zoom wheel_FL        # a part isolated and framed; an empty/socket: framed in context, marked magenta
 node $SKILL/scripts/look.mjs wagon.glb --view bottom,front     # geo sheet with just these views (front back left right top bottom 34 34back)
 node $SKILL/scripts/look.mjs wagon.glb --clip Walk --t 0.4    # any sheet, posed mid-clip
+node $SKILL/scripts/look.mjs plane.glb --zoom part_hull --tile 700   # bigger tiles (default 400 px) for big models and seam checks
 ```
 
 PNGs go to `<glb dir>/look/`. **Read each one.** Each sheet is about 1.2k image tokens.
 
 How to read the sheets:
-- The grid is at y=0, so anything above it floats and anything below it sinks. The cell size is in the footer.
+- The grid is at y=0 (or the spec's `frame.ground`), so anything above it floats and anything below it sinks. The cell size is in the footer. With a spec `frame`, the footer says the front was turned to the FRONT tile.
 - Orange is the bounding box.
 - In the side tiles the label says which way the front is.
+
+**Z-fighting** (`Z_FIGHT`, a FAIL): faces of two meshes with different materials in the same plane, facing the same way and overlapping. The GPU can't order them, so they flicker in game. validate reports the pair, the area and a point near it. The usual causes:
+- an overlay skin's end cap on the body's cap;
+- a trim part flush with what it covers (a hoof bottom flush with the leg bottom, a tip box ending in the blade's end plane);
+- a decal laid exactly on a face.
+
+The fix: make one face sit **inside** the other part (shorten the leg 2 cm into the hoof, run the tip 1 cm past the blade), partition instead of overlaying, or lift a decal by ~1 mm per 10 m of viewing distance. Back-to-back faces (two adjoining lofts meeting at a split) face opposite ways and are fine. The check works on exact planes, so finish step 6 by eye at a large tile size: near-coplanar faces a few mm apart can still shimmer at range.
 
 Treat every WARN as a question. Keep it only if you can say why (e.g. "OFF_CENTER: the tongue sticks out the front on purpose").
 
@@ -207,7 +264,13 @@ If the session has no Artifact tool, tell the user to open the `.html` locally i
 | Symptom | Fix |
 |---|---|
 | Part rotates around its center instead of its hinge | Put the pivot node at the joint and hang the mesh with `anchor` (leg: `anchor:'top'`; lid: `anchor:'back'`) |
-| Model faces backwards in game | Front must face +Z: in the FRONT tile you see the face/hitch |
+| Model faces backwards in game | Front must face +Z: in the FRONT tile you see the face/hitch. If the game wants another front (e.g. −Z), build to it and declare `frame.front` in the spec |
+| Forma part lands at the model origin instead of where the script built it | `m.part` re-centres by default (`anchor: 'center'`): pass `anchor: 'world'` |
+| `[kit] forma: … non-manifold result` | A boolean on a thin, mirrored or shell solid. Split into adjoining lofts, or make the cutter a simple prism that doesn't graze a surface |
+| Forma body looks faceted or lumpy | Lofts default to 24 profile points: `loft([...], segs=48)`. Add `| smooth(angle=40)`. Give every station the same point count |
+| Colours flicker where two parts meet (`Z_FIGHT`) | Coplanar faces with different materials. Sink the hidden face inside the other part, partition instead of overlaying, or push an overlay's end stations out |
+| `forma: … non-manifold` on `cut` but `intersect` with the same region passes | Coincident vertices: the region's outline has vertices exactly on the loft's stations. Sample it between stations |
+| Everything is rotated 90° from a Forma script | A raw Forma point was used. Write kit points with `${fp(x, y, z)}`. `box(sx, sy, sz)` = (x, kit depth z, kit height y) |
 | Left/right swapped | +X is the model's LEFT. `_L` parts have x > 0 |
 | Wheel spin invisible in filmstrip | Add ONE off-center mark. A plain wheel, a spoke bar or a cross looks the same every 180°/90°, and 8 frames over 360° alias with it |
 | Wheel floats a few mm (CONTACT) | A cylinder laid on its side rests on a flat face unless `sides` is a multiple of 4 |

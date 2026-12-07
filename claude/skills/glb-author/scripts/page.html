@@ -13,6 +13,9 @@ const R = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true
 R.setPixelRatio(1);
 const gltf = await new GLTFLoader().loadAsync('/model.glb');
 const model = gltf.scene;
+// spec frame: turn the model so its front faces +Z (the FRONT tile), whatever the game's convention
+model.rotation.y = (O.turn ?? 0) * Math.PI / 180;
+const GROUND = O.ground ?? 0;
 const scene = new THREE.Scene();
 scene.add(model);
 scene.add(new THREE.HemisphereLight('#ffffff', '#8a8070', 1.6));
@@ -88,7 +91,7 @@ const setPass = pass => model.traverse(o => {
   if (hidden.has(o)) o.material = NONE;
 });
 
-// ---- scene furniture: grid at y=0 (shows floating/sinking), bbox outline ----
+// ---- scene furniture: grid at the ground (y=0 or spec frame.ground; shows floating/sinking), bbox outline ----
 pose(O.t ?? 0);
 const focus = O.zoom ? (model.getObjectByName(O.zoom) || (() => { throw new Error(`no node "${O.zoom}"`); })()) : model;
 const modelBox = boxOf(model), modelBig = Math.max(...modelBox.getSize(new THREE.Vector3()).toArray(), 0.05);
@@ -113,7 +116,7 @@ const big = Math.max(size.x, size.y, size.z, 0.05);
 const cell = [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10].find(c => big / c <= 16) || 10;
 const gridN = Math.ceil((big * 1.6) / cell) * 2;
 const grid = new THREE.GridHelper(gridN * cell, gridN, '#777', '#bbb');
-grid.position.set(Math.round(ctr.x / cell) * cell, 0, Math.round(ctr.z / cell) * cell);
+grid.position.set(Math.round(ctr.x / cell) * cell, GROUND, Math.round(ctr.z / cell) * cell);
 const furniture = [grid];
 const outline = new THREE.Box3Helper(box.clone(), '#ff8c00');
 scene.add(grid); if (!O.zoom && O.sheet !== 'anim') { scene.add(outline); furniture.push(outline); }
@@ -215,7 +218,7 @@ let triCount = 0; // drawn triangles
 model.traverse(o => { if (o.isMesh && !o.userData.helper) triCount += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; });
 const f = v => v.toFixed(2);
 c.font = '13px monospace'; c.fillStyle = '#000';
-c.fillText(`${O.name} | ${O.zoom ? 'zoom ' + O.zoom + ' ' : ''}bbox ${f(size.x)} x ${f(size.y)} x ${f(size.z)} m | grid cell ${cell} m at y=0 | ${triCount} tris | clips: ${gltf.animations.map(a => a.name).join(', ') || 'none'}${clip && sheet !== 'anim' ? ` | posed ${clip.name} t=${O.t ?? 0}` : ''}`, 6, TW * rows + 6);
+c.fillText(`${O.name} | ${O.zoom ? 'zoom ' + O.zoom + ' ' : ''}bbox ${f(size.x)} x ${f(size.y)} x ${f(size.z)} m | grid cell ${cell} m at y=${GROUND} |${O.turn ? ` front ${O.front} turned to FRONT |` : ''} ${triCount} tris | clips: ${gltf.animations.map(a => a.name).join(', ') || 'none'}${clip && sheet !== 'anim' ? ` | posed ${clip.name} t=${O.t ?? 0}` : ''}`, 6, TW * rows + 6);
 const gl = R.getContext(), dbg = gl.getExtension('WEBGL_debug_renderer_info');
 window.__done = { png: out.toDataURL('image/png'), renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '?', bbox: { min: box.min.toArray(), max: box.max.toArray() }, cell, tris: triCount, labels: labels.filter(l => l.drawn).length + '/' + labels.length, droppedSockets: labels.filter(l => !l.drawn && l.rank === 0).map(l => l.text) };
 </script>
