@@ -1,11 +1,18 @@
 ---
 name: glb-author
-description: Use when making, rigging, animating, editing, fixing or inspecting a 3D model, .glb or .gltf asset for three.js or a web game (props, vehicles, animals, characters, buildings), including smooth curved bodies built with Forma (lofts, booleans, bevels), multi-mesh hierarchies, pivots, attachment sockets/empties, textures, bones/skins and animation clips, or when a GLB loads wrong (renders black or inside-out, nodes renamed, clips not playing, sockets missing, model floating or facing backwards, or which axis is up/forward in an engine).
+description: Use when making, rigging, animating, editing, fixing or inspecting a 3D model, .glb or .gltf asset for three.js or a web game (props, vehicles, animals, characters, buildings, trees), including models built in headless Blender (bpy scripts, baked textures, LODs), smooth curved bodies built with Forma (lofts, booleans, bevels), multi-mesh hierarchies, pivots, attachment sockets/empties, textures, bones/skins and animation clips, or when a GLB loads wrong (renders black or inside-out, nodes renamed, clips not playing, sockets missing, model floating or facing backwards, or which axis is up/forward in an engine).
 ---
 
 # glb-author
 
-Treat the GLB as **compiled output**. The source is a `<name>.model.mjs` script that builds the model with the kit (three.js shapes, or Forma for smooth solids, + glTF-Transform). Every build is checked twice:
+Treat the GLB as **compiled output**. The source is a build script. There are two ways to build:
+
+- **Blender (default):** `<name>.blend.py`, run in headless Blender with `blender/lib.py`. Bevelled edges, procedural wood/paint/foliage, crease shadow and worn edges baked into one texture. Use it for anything that should look finished: props, buildings, trees, set dressing.
+- **The kit (second way):** `<name>.model.mjs`, three.js shapes or Forma solids + glTF-Transform. Flat colours or vertex-colour liveries, no baking. Use it when the game's style is flat-coloured low-poly, for smooth Forma bodies with a painted livery (aircraft, cars), for a rig that is mostly pivots and clips, or when Blender isn't installed.
+
+A model built from plain kit shapes with flat colours, no rounded edges and no baked shading looks flat next to painted reference art. If the reference has worn edges, wood grain or soft shadows in the creases, build it in Blender.
+
+Both ways produce ordinary GLBs, so validate, inspect, look, optimize and the showcase work the same on either. Every build is checked twice:
 
 - **Scripts check the facts:** names, weights, normals, size, track bindings, loop seams, ground contact.
 - **You check the look in rendered PNGs:** silhouette, proportions, whether the motion reads.
@@ -21,6 +28,8 @@ Writing code that runs is easy. What goes wrong is spatial: floating or misalign
 ```bash
 cd "$SKILL" && [ -d node_modules ] || npm install
 ```
+
+For Blender builds, Blender 5 (`blender` on PATH, or the flatpak `org.blender.Blender`). Check with `flatpak run org.blender.Blender --version`. `blender/run.sh` picks whichever is there; `BLENDER=...` overrides it.
 
 For collision hulls (`collide.mjs`, optional), a Python venv with CoACD:
 
@@ -40,7 +49,8 @@ Chromium comes from Playwright's cache. If look.mjs says no Chromium was found, 
 - **Pivots:** every part that moves is (or hangs from) a node whose **origin is the joint**: hinge, axle, hip, neck. Animation rotates that node. `anchor` = **the side of the shape that touches the joint**: a leg hanging from a hip is `'top'`, a tail sticking out the back is `'front'`, a lid hinged at its back edge is `'back'`.
 - **Sockets:** empty nodes named `Socket_<Thing>`, made with `m.socket()`. Game code finds them with `getObjectByName`.
 - **Rigging:** rigid parts → node rig, no skin (wheels, doors, arms, most low-poly animals). Skin only when one continuous surface must bend.
-- **Colors:** one flat colour per part → `color` on the part. A part with a livery (stripes, painted tips, windows) → **vertex colours**: `m.paint` (cut by regions) or `m.combine` (pieces you already have), so the part is one mesh, one shared white material, one draw call. Texture only when asked for, or when a pattern is needed (planks, straw, a face).
+- **Blender builds:** one baked texture (`<name>_col.png`, embedded as JPEG) and one material per model; glowing parts keep their own emissive material. The bullets on colours, UVs and shading below are about the kit.
+- **Colors (kit):** one flat colour per part → `color` on the part. A part with a livery (stripes, painted tips, windows) → **vertex colours**: `m.paint` (cut by regions) or `m.combine` (pieces you already have), so the part is one mesh, one shared white material, one draw call. Texture only when asked for, or when a pattern is needed (planks, straw, a face).
 - **UVs:** every mesh has UVs (`TEXCOORD_0`), even untextured ones, so a texture can be added later. Kit shapes come in **meters** (1 UV unit = 1 m): square texels, the same density on every part, no stretch. `uvScale` sizes a pattern. `uv: 'fit'` (each face 0..1) is only for a decal on one face. `UV_STRETCH` and `--sheet uv` catch distortion.
 - **Shading:** `model(name)` is faceted low-poly. Use `model(name, { flat: false })` for smooth round things (snakes, fruit, skinned tubes). Forma shapes keep their own smooth normals per part.
 
@@ -65,10 +75,12 @@ Rule: **assets follow glTF (+Y up, front +Z)** unless a game contract already sa
 Copy this checklist and track it:
 
 ```
-- [ ] 1 SPEC   look at reference models (Poly Pizza, Kenney); write <name>.spec.json (numbers + visual checks) BEFORE any code
-- [ ] 2 BUILD  write <name>.model.mjs from a template; node <name>.model.mjs
-- [ ] 3 CHECK  node $SKILL/scripts/validate.mjs <name>.glb   -> fix until PASS
-- [ ] 4 LOOK   node $SKILL/scripts/look.mjs <name>.glb (+ --sheet diag, + --sheet uv if textured, + --sheet anim per clip); Read every PNG
+- [ ] 1 SPEC   decide the detail level (close-up / everyday / far) and whether it needs levels; look at reference art; write <name>.spec.json (numbers + visual checks) BEFORE any code
+- [ ] 2 BUILD  Blender: <name>.blend.py from a template; bash $SKILL/blender/run.sh /abs/<name>.blend.py   (kit: <name>.model.mjs; node <name>.model.mjs)
+               the build checks the master's topology ([master] lines) and stops on errors
+- [ ] 3 CHECK  node $SKILL/scripts/validate.mjs <name>.glb (and <name>_master.glb)   -> fix until PASS
+- [ ] 3b LODS  node $SKILL/scripts/lods.mjs <name>.glb   -> each level against lod0 on screen; Read look/<name>-lods.png; put the suggested distances in the spec
+- [ ] 4 LOOK   look.mjs <name>.glb --ref <reference image> (+ --sheet diag, + --sheet uv if textured, + --sheet anim per clip); Blender: also look/<name>-blender.png; Read every PNG
 - [ ] 5 JUDGE  answer each spec check Yes/No/Unclear citing a tile; fix Nos at node level; repeat 2-5
 - [ ] 6 Z-FIGHT  validate has no [Z_FIGHT]; then look --zoom <part> --tile 700 at every seam where two colours meet (paint lines, caps, tips, decals) and Read it
 - [ ] 7 OPTIMIZE  node $SKILL/scripts/optimize.mjs <name>.glb <name>.opt.glb --join [--meshopt] [--simplify 0.4 for an LOD]; validate the output
@@ -90,12 +102,30 @@ For a small asset (under ~20 parts), build all three at once, then judge them in
 
 ## 1. Spec (`<name>.spec.json`, next to the GLB)
 
+**Decide the level of detail first.** It sets the budget, and a budget that is too small is what makes a model look flat: a 300-triangle crate cannot have bevelled planks.
+
+| Detail | Seen | Triangles (typical prop) | Texture |
+|---|---|---|---|
+| **close-up** | the player stops next to it or it fills the screen (hero prop, the player's vehicle) | 5k–30k | 2048 px |
+| **everyday** | in the scene at a few to tens of metres (crates, fences, carts, lamps, trees) | 1k–8k | 1024 px |
+| **far** | only beyond ~50 m, or as the far LOD of a near model | 100–1k | the near model's texture |
+
+Write it in the spec as `"detail"` and derive `budget` from it; with levels, `budget.tris` is lod0's.
+
+**Levels of detail are a normal step, not an optimization for later.** Anything placed many times or seen across a big map gets them: build one **master** at full detail, check its topology, then derive `lod0`…`lod3` from it in one GLB (see *Master and levels of detail*). Add the switch distances to the spec once `lods.mjs` has suggested them:
+
+```json
+"lods": { "distances": [12, 40, 120, 400], "screen": 1080, "fov": 60, "maxError": 0.1 }
+```
+
 **Look at existing models first.** Before writing numbers, find two or three low-poly examples of the thing you're building:
 
 | Source | What's there |
 |---|---|
 | [Poly Pizza](https://poly.pizza/) | Thousands of low-poly models, searchable, GLB downloads. License is per model (CC0 or CC-BY): check the model page and credit the author for CC-BY. |
 | [Kenney 3D assets](https://kenney.nl/assets/category:3D) | Themed kits (vehicles, furniture, nature, characters…). All CC0. Download includes GLB. |
+
+Keep the reference image (concept art, a contact sheet, a screenshot of the game) as a file: step 4 renders the model beside it with `--ref`.
 
 Use them to:
 - **Borrow proportions and part breakdown.** How many pieces, which parts are separate, what the silhouette emphasizes. Feed this into `size`, `nodes` and `checks`.
@@ -113,7 +143,8 @@ Use them to:
   "sockets": ["Socket_Hitch"],
   "contacts": ["tire_FL", "tire_FR", "tire_BL", "tire_BR"],
   "clips": { "Roll": { "duration": 1, "loop": true, "moves": ["wheel_FL"] } },
-  "budget": { "tris": 3000, "materials": 8, "textureSize": 256, "kb": 300 },
+  "detail": "everyday",
+  "budget": { "tris": 6000, "materials": 8, "textureSize": 1024, "kb": 600 },
   "frame": { "front": "+z", "ground": 0, "origin": "bottom-center" },
   "checks": [
     "FRONT tile: the hitch tongue points toward the camera",
@@ -134,7 +165,82 @@ Use them to:
 - Undersides need `--view bottom`.
 - `validate.mjs` reads `<name>.spec.json` automatically, or `--spec <file>` when the names differ (e.g. repairing `broken.glb` into `fixed.glb`). It fails on size, missing nodes, sockets or clips, clip duration, `moves`, and budgets. `WARN [NO_SPEC]` means nothing was checked against intent.
 
-## 2. Build with the kit
+## 2. Build in Blender (default)
+
+Start from a template in `$SKILL/templates/`:
+- `crate.blend.py`: a static prop as a master and its levels. Bevelled boards with grain along each one, a batten frame, nails, a socket; lod0–lod2 decimated from the master with a baked normal map, lod3 crossed cards.
+- `signpost.blend.py`: pivots as empties, one clip that moves two nodes, glowing glass that is not baked, a light socket.
+
+Copy it next to the game's models and set `OUT` (absolute path). Put dimensions in named constants at the top and derive every position from them. Then:
+
+```bash
+bash $SKILL/blender/run.sh /abs/path/crate.blend.py [/abs/path/barrel.blend.py ...]
+```
+
+run.sh puts `$SKILL/blender` on `sys.path` (scripts just `import lib`), builds each script, prints the `[lib]` and `[master]` lines and any traceback, and renders every GLB the script wrote with `preview.py` to `<glb dir>/look/<name>-blender.png` (lod0 of a model with levels; `--preview … --level=k` for another). Env: `PREVIEW=0` skips the render, `REF=/abs/ref.png` adds the reference tile, `GOLDEN=1` uses a golden-hour light. Exit status 1 on a traceback, a master topology error or a clip whose frame 0 is not the rest pose.
+
+Blender's frame while building: **Z up, front faces −Y, +X is the model's left**, origin bottom-centre. The exporter turns this into glTF +Y up, front +Z.
+
+| Call (`lib.`) | Does |
+|---|---|
+| `reset(seed)` | empty scene, Cycles on the GPU if there is one; returns the scene |
+| `board(name, (x,y,z), loc, rot, mat, bevel)` `bar(name, a, b, w, d, mat)` `cyl(name, r, h, loc, rot, mat, sides, bevel)` | bevelled pieces; each stores its own wood-grain direction and a random tone |
+| `lathe(name, [(r,z),…], loc, mat, segs)` `tube(name, [(x,y,z,r),…], mat)` `staves(...)` `hoop(...)` | turned shapes, tapered branches/trunks, barrel walls and bands |
+| `mesh_obj(name, bm, mat)` + `tag(ob, order)` | your own bmesh; `tag` adds grain/tone so the materials work on it |
+| `wood(name, dark, mid, light)` `paint(name, base, var)` `foliage(name, dark, mid, light)` `emissive(name, color, strength)` | procedural materials; all but emissive add crease shadow (AO) and worn edges (Bevel node) |
+| `join(objs, name)` | one mesh, sharp edges from 32° |
+| `socket(name, parent, loc)` | empty `Socket_<Thing>` |
+| `shared_clip(name, objs)` | one action, one glTF clip, that moves several objects. Call it with them at rest, then key them |
+| `bake_export(objs, out, tex, extra=[empties], keep=[unbaked meshes], anim, open_ok=[])` | check the master's topology (`check_master`), smart-UV all `objs` into one atlas, bake the base colour, swap to one textured material, export |
+| `lods(master, out, name, tris=(…), cards=3, material, sockets=[…], keep=[…])` | the levels from a baked master, in one GLB (next section) |
+| `check_master(objs, open_ok=[])` | the topology checks on their own (bake_export runs them) |
+| `far_copy(ob, name, ratio)` + `export([far], path)` | a single decimated copy with the same UVs, clamped to the ground (a quick far model without the level pipeline) |
+
+Hierarchy for moving parts: build the meshes in place (world coordinates), make an empty at each joint, parent the mesh to it keeping its world placement (`child.matrix_parent_inverse = parent.matrix_world.inverted()`), animate the empty. See `signpost.blend.py`.
+
+### Master and levels of detail
+
+One **master** is the source of everything: build it at the highest detail you would ever show (more bevel segments, real nail heads, planks with gaps), check it, bake it. It is not shipped. The game gets levels derived from it, so every level matches it and the detail you can't afford in triangles survives as shading.
+
+```python
+lib.bake_export(ob, MASTER, tex=2048, extra=[top])            # checks the master's topology, bakes its texture
+lib.lods(ob, OUT, 'crate', tris=(3000, 1500, 700), cards=3, material='wood', sockets=[top])
+```
+
+**The master's checks** (`[master]` lines; errors stop the build):
+
+| Error | Why it matters |
+|---|---|
+| loose vertices or edges, degenerate faces, zero-length edges | the bake, the decimate and normals break on them |
+| open edges (holes) | you see through the model from behind; decimating widens them. A mesh meant to be open (a leaf card, a flag): `open_ok=[ob]` |
+| edges shared by 3+ faces, flipped neighbours | normals and the normal-map bake come out wrong |
+| faces crossing within one piece | a self-intersecting piece (an over-sized bevel, a lathe folding through its axis). Separate pieces may pass through each other (a board into the core): that is fine |
+
+Warnings (n-gons, few quads, poles with 6+ edges, sliver faces) are worth a look and often fine on hard-surface props.
+
+**The levels** `lods()` writes into one GLB: a root named `name` with empties `lod0`…`lodN`, the shape Lion-Hawk reads ([A-12]: at most `lod3`, `lod0` = most detail) and easy to split for another engine.
+- `lod0`…: the master decimated to each count in `tris`, all sharing the master's baked texture (as JPEG) and one normal map baked from the master onto lod0 (tangents exported).
+- the last level (`cards=3`): three vertical cards crossed at 60°, each an unlit cutout render of the master seen square-on, packed in one square image (`alphaMode: MASK`, double-sided). Good for trees, bushes and posts; a boxy prop looks thin from 45° on them (lods.mjs says so with `LOD_NEVER_MATCHES`), so end it with `cards=0` and a low mesh level instead.
+- `material` is the game's material registry id (Lion-Hawk); the cards get `<material>_card`. Register both, or map them with the bake's `rename.materials`. Lion-Hawk draws textured, normal-mapped and cutout levels from [A-19] (after 0.17.0); 0.17.0 drops their textures.
+- Static props only: sockets go under lod0, clips are not carried.
+
+**Then check the levels on screen:** `node $SKILL/scripts/lods.mjs <name>.glb`. It renders each level against lod0 from 8 directions at the size it really has on a 1080 px screen (`--screen`, `--fov`) and counts the pixels that differ. With no distances it suggests them (where each level ends, the last one the cull at 4 px); with `--distances` or the spec's `lods.distances` it fails a level that switches in too early. Read `look/<name>-lods.png`: lod0 | lodk | red difference, at real pixel size, enlarged. A level that only passes very far away has too few triangles (raise its `tris`), or the decimate moved its texture (red inside the faces, not just at the outline).
+
+### Blender problems already solved
+
+| Problem | What to do |
+|---|---|
+| The flatpak cannot see `/tmp` and does not start in your working directory | Absolute paths under `$HOME` for scripts and outputs. run.sh makes paths absolute and refuses `/tmp` |
+| One clip must move several objects | Blender 5 slotted actions: `lib.shared_clip(name, objs)` assigns one action to all of them (one slot each), and `export(anim=True)` exports per action (`export_animation_mode='ACTIONS'`). One action per object gives one clip per object |
+| The model jumps when a clip starts or stops | The glTF node keeps the pose of the frame Blender is on at export. Every animated node must be at its rest pose (offset 0) on frame 0. export checks this and stops with the node name. Use a sine that is 0 at frame 0, then `sc.frame_set(0)` |
+| A level sinks below the ground (`BELOW_GROUND`) | Decimating moves vertices. `lods`/`far_copy` clamp them to z = 0; do the same (`lib.ground(ob)`) after any decimate or tilted piece |
+| A lathe with a profile point at radius 0 leaves a loose edge on the axis | `lib.lathe` removes it (and the zero-area faces) |
+| Validate fails `IMAGE_FEATURES_UNSUPPORTED` or `GENERATED_TANGENT_SPACE` | WebP from Blender carries a colour profile the validator rejects: export JPEG/PNG (`AUTO`). A normal map needs `export_tangents=True`. `lods()` does both |
+| Glass or a lamp fails `NO_UV` | Unbaked meshes get no UVs from the bake. Pass them as `keep=[…]`: they keep their own material and still get a smart-UV unwrap |
+| Glowing material looks washed out in the Blender preview | preview.py uses AgX and no bloom. Judge glow in look.mjs or the game, not there |
+| Wood grain runs across a board | Grain follows each piece's longest side. For a custom bmesh, `tag(ob, order)` with the long axis first |
+
+## 2b. Build with the kit (second way)
 
 Start from a template in `$SKILL/templates/`:
 - `prop.model.mjs`: rigid parts, wheels on pivots, sockets, generated texture, clip.
@@ -200,6 +306,10 @@ m.part('elevator', s.elevator, { parent: 'elevator_hinge', anchor: 'world' }); /
 node $SKILL/scripts/validate.mjs wagon.glb          # PASS / FAIL [CODE] lines, exit 1 on FAIL
 node $SKILL/scripts/inspect.mjs wagon.glb [--attrs] # tree with world positions/sizes, materials, skins, clips; --attrs dumps vertex data
 node $SKILL/scripts/look.mjs wagon.glb              # geo sheet: FRONT, LEFT, 3/4, BACK, RIGHT, TOP
+node $SKILL/scripts/look.mjs wagon.glb --ref ref.jpg # the reference image beside the geo sheet (any sheet)
+node $SKILL/scripts/look.mjs crate.glb --level 2     # a model with lod0…lodN: one level (default lod0)
+node $SKILL/scripts/lods.mjs crate.glb [--distances 12,40,120,400]   # levels against lod0 on screen; suggests distances
+bash $SKILL/blender/run.sh --preview /abs/wagon.glb /abs/look/wagon-blender.png --ref=/abs/ref.jpg   # finished look (Cycles, soft shadow) beside the reference
 node $SKILL/scripts/look.mjs wagon.glb --sheet diag # faces (red = inside showing), clay or skin weights, wireframe, labeled pivots/sockets/bones
 node $SKILL/scripts/look.mjs wagon.glb --sheet uv   # labelled UV checker, 6 views: square cells = no stretch, magenta = no UVs
 node $SKILL/scripts/look.mjs wagon.glb --sheet anim --clip Roll [--view front] [--frames 8]
@@ -210,6 +320,8 @@ node $SKILL/scripts/look.mjs plane.glb --zoom part_hull --tile 700   # bigger ti
 ```
 
 PNGs go to `<glb dir>/look/`. **Read each one.** Each sheet is about 1.2k image tokens.
+
+**Compare with the reference on the first render.** look.mjs uses neutral studio light: a model can pass every check and still look flat next to the art. Render with `--ref` and answer one question before any other: *does this look like it belongs in the reference?* Compare edge rounding, surface texture, shading in creases, and amount of detail. If not, the fix is usually the build method (Blender) or the detail level, not a tweak. Crop the reference to the matching object when it is a sheet of many.
 
 How to read the sheets:
 - The grid is at y=0 (or the spec's `frame.ground`), so anything above it floats and anything below it sinks. The cell size is in the footer. With a spec `frame`, the footer says the front was turned to the FRONT tile.
@@ -257,7 +369,7 @@ Treat every WARN as a question. Keep it only if you can say why (e.g. "OFF_CENTE
 
 `node $SKILL/scripts/optimize.mjs in.glb out.glb [--join] [--keep a,b] [--simplify 0.4] [--error 0.01] [--meshopt]`, then validate the output.
 - `--join` merges sibling meshes that share a material into one draw call. Groups, pivots, sockets, animated nodes and `--keep` names are never merged, so a `part_*`/`hinge_*` contract and every clip survive. Merged meshes lose their own names, so point spec `contacts`/`nodes` at groups. With vertex-coloured liveries every part shares one material, so a part ends up close to one draw call per moving piece.
-- `--simplify 0.4` makes an LOD with meshoptimizer: 40% of the vertices, stopping at 1% of each mesh's radius of error. Save it as a separate file and judge it with look.
+- `--simplify 0.4` makes a simplified copy with meshoptimizer: 40% of the vertices, stopping at 1% of each mesh's radius of error (the kit's way to a lower level; Blender builds use `lib.lods`). Put the levels under `lod0`…`lodN` groups and judge them with lods.mjs.
 - `--meshopt` applies EXT_meshopt_compression, about 2–3× smaller, lossless on animation so loops stay closed. The game's loader then needs `loader.setMeshoptDecoder(MeshoptDecoder)` from `three/addons/libs/meshopt_decoder.module.js`. validate, look and the showcase already decode it.
 
 ### Collision hulls for physics (optional)
@@ -297,6 +409,11 @@ If the session has no Artifact tool, tell the user to open the `.html` locally i
 
 | Symptom | Fix |
 |---|---|
+| Model looks flat or toy-like next to the reference | Plain shapes, flat colours, no bevels or baked shading. Build it in Blender, and check the detail level: a too-small budget forces it |
+| `[kit] "x" is the model's own name` | The root node already has the model's name; call the part `x_body` |
+| A level pops or looks wrong when it switches in | `lods.mjs` with the game's distances: raise that level's `tris`, or move the switch to the suggested distance |
+| Build stops with `[lib] master topology errors` | Read the `[master]` line; `GLB_DEBUG=1 bash run.sh …` prints where a piece crosses itself |
+| Blender clip exported once per object | Use `lib.shared_clip` so all the objects share one action |
 | Part rotates around its center instead of its hinge | Put the pivot node at the joint and hang the mesh with `anchor` (leg: `anchor:'top'`; lid: `anchor:'back'`) |
 | Model faces backwards in game | Front must face +Z: in the FRONT tile you see the face/hitch. If the game wants another front (e.g. −Z), build to it and declare `frame.front` in the spec |
 | Forma part lands at the model origin instead of where the script built it | `m.part` re-centres by default (`anchor: 'center'`): pass `anchor: 'world'` |
@@ -327,6 +444,7 @@ If the session has no Artifact tool, tell the user to open the `.html` locally i
 
 | File | Read when |
 |---|---|
+| `blender/lib.py` | A Blender helper's full arguments (docstrings), or a new procedural material |
 | `references/kit-api.md` | You need an option not in the table above, morph targets, or raw glTF-Transform |
 | `references/gltf-rules.md` | Fixing a GLB not made with the kit, a validate code you don't understand, or UV mapping technique (seams, density, poles) |
 | `references/game-code.md` | Handing off: loading, sockets, AnimationMixer, cloning skinned models |

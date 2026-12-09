@@ -208,6 +208,7 @@ async function show(m) {
   }
   catch (e) { statusEl.textContent = `Could not load ${m.file}: ${e.message}`; return; }
   const root = gltf.scene; scene.add(root);
+  for (let k = 1; ; k++) { const n = root.getObjectByName(`lod${k}`); if (!n) break; n.visible = false; } // levels of detail: show lod0
   root.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(root, true), size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3());
   const big = Math.max(size.x, size.y, size.z, 0.1);

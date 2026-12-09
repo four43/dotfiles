@@ -14,6 +14,11 @@ const R = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true
 R.setPixelRatio(1);
 const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync('/model.glb');
 const model = gltf.scene;
+// levels of detail: show one (--level k, default lod0) and hide the rest, so the sheets show what the game draws
+const lodNodes = []; for (let k = 0; ; k++) { const n = model.getObjectByName(`lod${k}`); if (!n) break; lodNodes.push(n); }
+const LEVEL = lodNodes.length ? (O.level ?? 0) : null;
+if (LEVEL != null && !lodNodes[LEVEL]) throw new Error(`--level ${LEVEL}: the model has lod0…lod${lodNodes.length - 1}`);
+lodNodes.forEach((n, k) => { if (k !== LEVEL) n.removeFromParent(); });
 // spec frame: turn the model so its front faces +Z (the FRONT tile), whatever the game's convention
 model.rotation.y = (O.turn ?? 0) * Math.PI / 180;
 const GROUND = O.ground ?? 0;
@@ -219,7 +224,7 @@ let triCount = 0; // drawn triangles
 model.traverse(o => { if (o.isMesh && !o.userData.helper) triCount += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; });
 const f = v => v.toFixed(2);
 c.font = '13px monospace'; c.fillStyle = '#000';
-c.fillText(`${O.name} | ${O.zoom ? 'zoom ' + O.zoom + ' ' : ''}bbox ${f(size.x)} x ${f(size.y)} x ${f(size.z)} m | grid cell ${cell} m at y=${GROUND} |${O.turn ? ` front ${O.front} turned to FRONT |` : ''} ${triCount} tris | clips: ${gltf.animations.map(a => a.name).join(', ') || 'none'}${clip && sheet !== 'anim' ? ` | posed ${clip.name} t=${O.t ?? 0}` : ''}`, 6, TW * rows + 6);
+c.fillText(`${O.name}${LEVEL != null ? ` lod${LEVEL} of ${lodNodes.length}` : ''} | ${O.zoom ? 'zoom ' + O.zoom + ' ' : ''}bbox ${f(size.x)} x ${f(size.y)} x ${f(size.z)} m | grid cell ${cell} m at y=${GROUND} |${O.turn ? ` front ${O.front} turned to FRONT |` : ''} ${triCount} tris | clips: ${gltf.animations.map(a => a.name).join(', ') || 'none'}${clip && sheet !== 'anim' ? ` | posed ${clip.name} t=${O.t ?? 0}` : ''}`, 6, TW * rows + 6);
 const gl = R.getContext(), dbg = gl.getExtension('WEBGL_debug_renderer_info');
 window.__done = { png: out.toDataURL('image/png'), renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '?', bbox: { min: box.min.toArray(), max: box.max.toArray() }, cell, tris: triCount, labels: labels.filter(l => l.drawn).length + '/' + labels.length, droppedSockets: labels.filter(l => !l.drawn && l.rank === 0).map(l => l.text) };
 </script>

@@ -104,12 +104,22 @@ function withColor(geo, color) {
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   return g;
 }
+function dropDegenerate(g) { // zero-area triangles (e.g. a lathe point at radius 0) break flat normals
+  const P = g.attributes.position, a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const area = (i, j, k) => { a.fromBufferAttribute(P, i); b.fromBufferAttribute(P, j); c.fromBufferAttribute(P, k); return b.sub(a).cross(c.sub(a)).lengthSq(); };
+  if (g.index) { const I = g.index.array, keep = []; for (let t = 0; t < I.length; t += 3) if (area(I[t], I[t + 1], I[t + 2]) > 1e-14) keep.push(I[t], I[t + 1], I[t + 2]); if (keep.length < I.length) g.setIndex(keep); return g; }
+  const keepTri = []; for (let t = 0; t < P.count; t += 3) if (area(t, t + 1, t + 2) > 1e-14) keepTri.push(t);
+  if (keepTri.length * 3 === P.count) return g;
+  const out = new THREE.BufferGeometry();
+  for (const [k, attr] of Object.entries(g.attributes)) { const n = attr.itemSize, arr = new attr.array.constructor(keepTri.length * 3 * n); keepTri.forEach((t, j) => arr.set(attr.array.subarray(t * n, (t + 3) * n), j * 3 * n)); out.setAttribute(k, new THREE.BufferAttribute(arr, n, attr.normalized)); }
+  return out;
+}
 // pieces [{ geo, color }] -> one geometry with COLOR_0; normals are recomputed across all pieces (see finish)
 function combinePieces(pieces, what, smooth = 40) {
   const gs = pieces.map(({ geo, color }, i) => {
     if (!geo?.isBufferGeometry) fail(`${what}: piece ${i} has no geometry`);
     const g = new THREE.BufferGeometry(); g.setAttribute('position', geo.attributes.position.clone()); if (geo.index) g.setIndex(geo.index.clone());
-    return withColor(g.index ? g.toNonIndexed() : g, color ?? '#ffffff');
+    return withColor(dropDegenerate(g.index ? g.toNonIndexed() : g), color ?? '#ffffff');
   });
   const out = finish(mergeGeometries(gs) || fail(`${what}: pieces could not be merged`), smooth);
   out.userData.vertexColors = true;
@@ -136,6 +146,7 @@ export function model(name, { flat = true } = {}) {
 
   function newNode(nm, { parent, at, world, rot, scale, extras } = {}) {
     if (!NAME.test(nm)) fail(`name "${nm}" must match ${NAME} (three.js renames anything else, so getObjectByName and clips break)`);
+    if (nm === name) fail(`"${nm}" is the model's own name (its root node): give the part another name, e.g. "${nm}_body"`);
     if (nodes.has(nm)) fail(`duplicate name "${nm}"`);
     const p = nodeOf(parent), n = doc.createNode(nm);
     p.addChild(n);
@@ -169,16 +180,6 @@ export function model(name, { flat = true } = {}) {
   }
 
   // three geometry (already placed) -> glTF primitive
-  function dropDegenerate(g) { // zero-area triangles (e.g. a lathe point at radius 0) break flat normals
-    const P = g.attributes.position, a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
-    const area = (i, j, k) => { a.fromBufferAttribute(P, i); b.fromBufferAttribute(P, j); c.fromBufferAttribute(P, k); return b.sub(a).cross(c.sub(a)).lengthSq(); };
-    if (g.index) { const I = g.index.array, keep = []; for (let t = 0; t < I.length; t += 3) if (area(I[t], I[t + 1], I[t + 2]) > 1e-14) keep.push(I[t], I[t + 1], I[t + 2]); if (keep.length < I.length) g.setIndex(keep); return g; }
-    const keepTri = []; for (let t = 0; t < P.count; t += 3) if (area(t, t + 1, t + 2) > 1e-14) keepTri.push(t);
-    if (keepTri.length * 3 === P.count) return g;
-    const out = new THREE.BufferGeometry();
-    for (const [k, attr] of Object.entries(g.attributes)) { const n = attr.itemSize, arr = new attr.array.constructor(keepTri.length * 3 * n); keepTri.forEach((t, j) => arr.set(attr.array.subarray(t * n, (t + 3) * n), j * 3 * n)); out.setAttribute(k, new THREE.BufferAttribute(arr, n, attr.normalized)); }
-    return out;
-  }
 
   function primitive(geo, mat, skinData, isFlat = flat) {
     // Forma/Manifold solids keep their sliver triangles: they carry their own normals, and dropping one opens a T-junction

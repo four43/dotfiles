@@ -3,3 +3,5 @@ node_modules/
 *.glb
 look/
 .venv/
+__pycache__/
+*_col.png

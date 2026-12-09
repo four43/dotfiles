@@ -1,0 +1,105 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#fff}</style>
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+</head><body>
+<script type="module">
+// Render page driven by lods.mjs: each level of a lod0…lodN model against lod0, at the pixel size it has on screen.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+const O = window.LODS; // { turn }
+const R = new THREE.WebGLRenderer({ antialias: false, alpha: true, preserveDrawingBuffer: true });
+R.setPixelRatio(1); R.setClearColor(0x000000, 0);
+const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync('/model.glb');
+const model = gltf.scene; model.rotation.y = (O.turn ?? 0) * Math.PI / 180;
+const scene = new THREE.Scene(); scene.add(model);
+scene.add(new THREE.HemisphereLight('#ffffff', '#8a8070', 1.6));
+const sun = new THREE.DirectionalLight('#ffffff', 2.2); sun.position.set(3, 6, 4); scene.add(sun);
+model.updateMatrixWorld(true);
+
+// levels: nodes lod0, lod1, … (directly under the root or the scene)
+const levels = [];
+for (let k = 0; ; k++) { const n = model.getObjectByName(`lod${k}`); if (!n) break; levels.push(n); }
+if (levels.length < 2) throw new Error(`need nodes lod0 and lod1 at least; found ${levels.map(l => l.name).join(', ') || 'none'}`);
+const show = k => levels.forEach((l, i) => { l.visible = i === k; });
+show(0);
+const box = new THREE.Box3().setFromObject(levels[0]), ctr = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+const radius = size.length() / 2;
+
+// one view: camera at distance d (m) from the centre, azimuth az (deg, 0 = front +Z), 10° up. The canvas holds only the
+// model, at the scale a screenH-pixel-tall screen with a vertical fov would draw it: its pixels are the screen's pixels.
+const SS = 4; // supersampling, as the game's MSAA would smooth edges
+function view(k, d, az, screenH, fov) {
+  const t = Math.tan(fov * Math.PI / 360), pxPerM = screenH / (2 * d * t);   // screen pixels per metre at distance d
+  const S = Math.max(8, Math.ceil(2 * radius * pxPerM * 1.1) + 4);            // canvas side, screen pixels
+  const cam = new THREE.PerspectiveCamera(2 * Math.atan(S / screenH * t) * 180 / Math.PI, 1, Math.max(0.01, d - radius * 2), d + radius * 2);
+  const a = az * Math.PI / 180, e = 10 * Math.PI / 180;
+  cam.position.set(ctr.x + d * Math.sin(a) * Math.cos(e), ctr.y + d * Math.sin(e), ctr.z + d * Math.cos(a) * Math.cos(e));
+  cam.lookAt(ctr); cam.updateMatrixWorld();
+  show(k);
+  R.setSize(S * SS, S * SS, false); R.render(scene, cam);
+  const big = new Uint8Array(S * SS * S * SS * 4), gl = R.getContext();
+  gl.readPixels(0, 0, S * SS, S * SS, gl.RGBA, gl.UNSIGNED_BYTE, big);
+  const px = new Uint8Array(S * S * 4);                     // box-filter down to screen pixels
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    let r = 0, g = 0, b = 0, al = 0;
+    for (let j = 0; j < SS; j++) for (let i = 0; i < SS; i++) { const o = ((y * SS + j) * S * SS + x * SS + i) * 4; r += big[o] * big[o + 3]; g += big[o + 1] * big[o + 3]; b += big[o + 2] * big[o + 3]; al += big[o + 3]; }
+    const o = (y * S + x) * 4; px[o] = al ? r / al : 0; px[o + 1] = al ? g / al : 0; px[o + 2] = al ? b / al : 0; px[o + 3] = al / (SS * SS);
+  }
+  return { S, px, pxTall: size.y * pxPerM };
+}
+
+// error of level k against lod0: pixels where one covers and the other does not, or both cover with a colour that
+// differs by more than tol (0–255, max channel), over the pixels either covers. Coverage counts as covered at alpha ≥ 50%.
+function compare(a, b, tol) {
+  let bad = 0, any = 0; const mask = new Uint8Array(a.S * a.S);
+  for (let i = 0, p = 0; p < a.S * a.S; p++, i += 4) {
+    const ca = a.px[i + 3] >= 128, cb = b.px[i + 3] >= 128;
+    if (!ca && !cb) continue;
+    any++;
+    const off = ca !== cb || Math.max(Math.abs(a.px[i] - b.px[i]), Math.abs(a.px[i + 1] - b.px[i + 1]), Math.abs(a.px[i + 2] - b.px[i + 2])) > tol;
+    if (off) { bad++; mask[p] = 1; }
+  }
+  return { err: any ? bad / any : 0, bad, any, mask };
+}
+
+const AZ = [0, 45, 90, 135, 180, 225, 270, 315];
+window.evalLevel = (k, d, screenH, fov, tol) => {
+  const per = AZ.map(az => { const a = view(0, d, az, screenH, fov), b = view(k, d, az, screenH, fov); return compare(a, b, tol); });
+  const mean = f => per.reduce((s, c) => s + f(c), 0) / per.length;
+  return { mean: mean(c => c.err), max: Math.max(...per.map(c => c.err)), bad: mean(c => c.bad), pxTall: view(0, d, 0, screenH, fov).pxTall };
+};
+window.info = () => ({ levels: levels.length, radius, size: size.toArray(), center: ctr.toArray() });
+
+// sheet: per level row [lod0 | lodk | difference] at two azimuths, each blown up with no smoothing to `tile` px so the
+// true pixel size stays visible
+window.sheet = (rows, screenH, fov, tol, tile = 150) => {
+  const out = document.createElement('canvas'); const cols = 6, H = 22; out.width = cols * tile; out.height = rows.length * (tile + H) + H;
+  const c = out.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, out.width, out.height); c.imageSmoothingEnabled = false;
+  c.font = 'bold 13px sans-serif'; c.fillStyle = '#000'; c.textBaseline = 'top';
+  c.fillText(`screen ${screenH} px tall, fov ${fov}°: each tile shows the model's real on-screen pixels, enlarged. Red: pixels that differ (colour > ${tol}/255 or coverage).`, 6, 4);
+  rows.forEach(({ k, d, mean }, r) => {
+    const y = H + r * (tile + H);
+    c.fillStyle = '#000'; c.fillText(`lod${k} at ${d} m vs lod0 — ${(mean * 100).toFixed(1)}% of pixels differ`, 6, y + 3);
+    [0, 45].forEach((az, j) => {
+      const a = view(0, d, az, screenH, fov), b = view(k, d, az, screenH, fov), m = compare(a, b, tol);
+      const tiles = [a.px, b.px, (() => { const p = new Uint8ClampedArray(a.px); for (let q = 0; q < m.mask.length; q++) if (m.mask[q]) { p[q * 4] = 255; p[q * 4 + 1] = 0; p[q * 4 + 2] = 0; p[q * 4 + 3] = 255; } return p; })()];
+      tiles.forEach((px, i) => {
+        const cv = document.createElement('canvas'); cv.width = cv.height = a.S;
+        const id = new ImageData(a.S, a.S); // GL rows run bottom-up
+        for (let yy = 0; yy < a.S; yy++) id.data.set(px.subarray((a.S - 1 - yy) * a.S * 4, (a.S - yy) * a.S * 4), yy * a.S * 4);
+        cv.getContext('2d').putImageData(id, 0, 0);
+        const x = (j * 3 + i) * tile; c.fillStyle = '#ddd'; c.fillRect(x + 1, y + H, tile - 2, tile - 2);
+        c.drawImage(cv, x + 1, y + H, tile - 2, tile - 2);
+      });
+      c.fillStyle = '#555'; c.font = '11px sans-serif';
+      ['lod0', `lod${k}`, 'diff'].forEach((t, i) => c.fillText(`${t} ${az}°`, (j * 3 + i) * tile + 4, y + H + tile - 16));
+      c.font = 'bold 13px sans-serif';
+    });
+  });
+  return out.toDataURL('image/png');
+};
+window.__ready = true;
+</script>
+</body></html>

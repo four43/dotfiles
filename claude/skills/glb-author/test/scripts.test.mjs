@@ -66,6 +66,15 @@ test('kit keeps held keys, honours wave cycles, rejects bad names', async () => 
   assert.throws(() => m.group('Arm.L'), /must match/);
 });
 
+test('kit combine drops a lathe pole\'s degenerate triangles; a part named like its model gets a clear error', async () => {
+  const { model } = await import(path.join(SKILL, 'scripts', 'kit.mjs'));
+  const m = model('lamp');
+  const g = m.combine([{ geo: m.lathe([[0, 0], [0.3, 0], [0.2, 0.5], [0, 0.5]], 8), color: '#ff0000' }]);
+  const N = g.attributes.normal;
+  for (let i = 0; i < N.count; i++) assert.ok(Math.hypot(N.getX(i), N.getY(i), N.getZ(i)) > 0.5, `zero-length normal at vertex ${i}`);
+  assert.throws(() => m.part('lamp', m.box(1, 1, 1)), /model's own name/);
+});
+
 test('kit UVs are in meters with no stretch; uv fit squeezes each face into 0..1', async () => {
   const { model } = await import(path.join(SKILL, 'scripts', 'kit.mjs'));
   const m = model('uvs');
@@ -251,4 +260,54 @@ test('collide.mjs splits a concave part into several convex hulls (CoACD)', { sk
   // lion-hawk convention: col-hull-* leaves under the part's mesh (the bake's parts are mesh nodes)
   const ins = run('inspect.mjs', cols).stdout;
   assert.equal((ins.match(/- col-hull-part_bracket-\d+ \[mesh\]/g) ?? []).length, hulls.length, ins);
+});
+
+test('look --ref puts the reference image left of the sheet', async () => {
+  const { PNG } = await import('pngjs');
+  const ref = path.join(tmp, 'ref.png'), refImg = new PNG({ width: 200, height: 100 });
+  for (let i = 0; i < refImg.data.length; i += 4) refImg.data.set([0, 0, 255, 255], i);
+  fs.writeFileSync(ref, PNG.sync.write(refImg));
+  const plain = path.join(tmp, 'plain.png'), withRef = path.join(tmp, 'withref.png');
+  assert.equal(run('look.mjs', path.join(tmp, 'pig.glb'), '--out', plain).status, 0);
+  const r = run('look.mjs', path.join(tmp, 'pig.glb'), '--ref', ref, '--out', withRef);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const a = PNG.sync.read(fs.readFileSync(plain)), b = PNG.sync.read(fs.readFileSync(withRef));
+  assert.equal(b.height, a.height);
+  assert.equal(b.width, a.width + a.height * 2, 'reference scaled to the sheet height, 2:1');
+  const px = (b.height - 5) * b.width * 4; assert.deepEqual([...b.data.subarray(px, px + 3)], [0, 0, 255], 'reference pixels at the left');
+  assert.equal(run('look.mjs', path.join(tmp, 'pig.glb'), '--ref', path.join(tmp, 'nope.png')).status, 2);
+});
+
+// Blender: needs `blender` or the flatpak; the flatpak cannot see /tmp, so this one works under ~/.cache
+const hasBlender = spawnSync('sh', ['-c', 'command -v blender || flatpak info org.blender.Blender']).status === 0;
+test('blender: the crate template builds a master and its levels; both validate and lods.mjs passes the levels', { skip: !hasBlender && 'no Blender' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.homedir(), '.cache', 'glb-author-blender-'));
+  try {
+    fs.copyFileSync(path.join(SKILL, 'templates', 'crate.blend.py'), path.join(dir, 'crate.blend.py'));
+    const b = spawnSync('bash', [path.join(SKILL, 'blender', 'run.sh'), path.join(dir, 'crate.blend.py')], { encoding: 'utf8' });
+    assert.equal(b.status, 0, b.stdout + b.stderr);
+    assert.match(b.stdout, /\[master\] crate: \d+ tris.*; ok/);
+    assert.match(b.stdout, /levels lod0 \d+, lod1 \d+, lod2 \d+, lod3 6/);
+    for (const g of ['crate_master.glb', 'crate.glb']) {
+      const r = run('validate.mjs', path.join(dir, g));
+      assert.equal(r.status, 0, r.stdout);
+      assert.doesNotMatch(r.stdout, /BELOW_GROUND|NO_UV|OPEN_SHELL/);
+    }
+    const l = run('lods.mjs', path.join(dir, 'crate.glb'));
+    assert.equal(l.status, 0, l.stdout + l.stderr);
+    assert.match(l.stdout, /suggested distances .*: \[[\d., ]+\]/);
+    const far = run('lods.mjs', path.join(dir, 'crate.glb'), '--distances', '1,2,3,4');
+    assert.equal(far.status, 1, 'switching to the cards at 3 m must fail');
+    assert.match(far.stdout, /\[LOD_LOOKS_DIFFERENT\] lod3 at 3 m/);
+    assert.ok(fs.statSync(path.join(dir, 'look', 'crate-blender.png')).size > 50000);
+    // a master that crosses itself (a spindle torus) stops the build
+    fs.writeFileSync(path.join(dir, 'bad.blend.py'), `import bpy, os, lib
+lib.reset()
+bpy.ops.mesh.primitive_torus_add(major_radius=0.3, minor_radius=0.5)
+lib.bake_export(bpy.context.active_object, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bad.glb'))
+`);
+    const bad = spawnSync('bash', [path.join(SKILL, 'blender', 'run.sh'), path.join(dir, 'bad.blend.py')], { encoding: 'utf8', env: { ...process.env, PREVIEW: '0' } });
+    assert.match(bad.stdout, /\[master\] Torus: .*ERRORS: \d+ face pairs crossing within one piece/);
+    assert.ok(!fs.existsSync(path.join(dir, 'bad.glb')));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

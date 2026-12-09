@@ -120,7 +120,11 @@ for (const a of root.listAnimations()) {
   if (still.length) WARN('STATIC_TRACK', `${a.getName()}: ${still.length} of ${chans.length} tracks never change (${still.slice(0, 4).join(', ')}${still.length > 4 ? ', ...' : ''}). Fine if they hold a pose on purpose; a bug if meant to move (a 360 deg turn with 2 keys is a no-op: key every <=90 deg)`);
 }
 
-const box = sceneBox(doc), size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3());
+// levels of detail (nodes lod0…lodN): size, grounding and the triangle budget are lod0's, what one instance draws up close
+const lod0 = doc.getRoot().listNodes().find(n => n.getName() === 'lod0');
+const lod0Nodes = lod0 ? (function sub(n) { return [n, ...n.listChildren().flatMap(sub)]; })(lod0).filter(n => n.getMesh()) : null;
+const box = lod0Nodes?.length ? lod0Nodes.reduce((b, n) => b.union(nodeBox(n)), new THREE.Box3()) : sceneBox(doc), size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3());
+if (lod0) notes.push(`levels: ${doc.getRoot().listNodes().filter(n => /^lod\d+$/.test(n.getName())).map(n => n.getName()).join(', ')}: size and budget are lod0's; check the levels with lods.mjs`);
 notes.push(`rest bbox: ${f2(size.x)} x ${f2(size.y)} x ${f2(size.z)} m, bottom y=${f2(box.min.y)}, center x=${f2(ctr.x)} z=${f2(ctr.z)}`);
 const grounded = spec?.grounded ?? true;
 for (const e of frame.errs) FAIL('BAD_FRAME', e);
@@ -209,8 +213,8 @@ if (spec) {
     for (const nn of c.moves ?? []) if (!a.listChannels().some(ch => ch.getTargetNode()?.getName() === nn)) FAIL('CLIP_TARGET', `${nm} does not animate "${nn}"`);
   }
   const b = spec.budget ?? {};
-  const T = drawnTris(doc);
-  if (b.tris && T > b.tris) FAIL('TRI_BUDGET', `${T} tris > ${b.tris}`);
+  const T = lod0Nodes ? lod0Nodes.reduce((t, n) => t + n.getMesh().listPrimitives().reduce((u, p) => u + tris(p), 0), 0) : drawnTris(doc);
+  if (b.tris && T > b.tris) FAIL('TRI_BUDGET', `${T} tris${lod0Nodes ? ' in lod0' : ''} > ${b.tris}`);
   if (b.materials && root.listMaterials().length > b.materials) FAIL('MATERIAL_BUDGET', `${root.listMaterials().length} materials > ${b.materials}`);
   if (b.kb && bytes.length / 1024 > b.kb) FAIL('SIZE_BUDGET', `${f2(bytes.length / 1024)} KB > ${b.kb} KB`);
 } else WARN('NO_SPEC', `no spec checked: write ${file.replace(/\.glb$/, '.spec.json')} or pass --spec <file> to check size, names, sockets, clips, budgets`);
