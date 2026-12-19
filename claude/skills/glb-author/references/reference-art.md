@@ -24,7 +24,9 @@ A small prop (a crate, a lamp) needs only 1, 4 and 5. Anything with a silhouette
 
 ### Asking an image model for them
 
-The user generates these with an image model (Nano Banana / Gemini image, or similar). Remind them how:
+`art-pipeline.md` runs the whole thing: style doc, questions, hero image, `OBJECT.md`, and each sheet through
+OpenRouter with `scripts/imagegen.mjs` (which applies the rules below). By hand, with Nano Banana / Gemini
+image or similar:
 
 - **Attach the style art** as an input image in every request, or the generator invents a different design.
 - **One design, said once:** "Using the attached <thing> as the design ...". Ask for the views of *that* design.

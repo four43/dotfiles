@@ -76,7 +76,8 @@ Copy this checklist and track it:
 
 ```
 - [ ] 0 GATHER the reference kit on disk and Read at full size: description, three-view, sections, numbers, style 3/4 (+ detail close-ups);
-               missing pieces -> stop and give the user the image-model prompts (references/reference-art.md, Stage 0)
+               missing pieces -> stop and give the user the image-model prompts (references/reference-art.md, Stage 0);
+               nothing yet -> references/art-pipeline.md: STYLE.md, questions, hero, OBJECT.md, sheets via scripts/imagegen.mjs
 - [ ] 1 SPEC   decide the detail level (close-up / everyday / far) and whether it needs levels; crop each view, list its shape traits;
                inventory every detail the reference shows (spec "details"); write <name>.spec.json (numbers + visual checks) BEFORE any code
 - [ ] 2 BUILD  Blender: <name>.blend.py from a template; bash $SKILL/blender/run.sh /abs/<name>.blend.py   (kit: <name>.model.mjs; node <name>.model.mjs)
@@ -134,7 +135,7 @@ Write it in the spec as `"detail"` and derive `budget` from it; with levels, `bu
 
 Keep the reference image (concept art, a contact sheet, a screenshot of the game) as a file: step 4 renders the model beside it with `--ref`.
 
-**Gather first (step 0).** `references/reference-art.md` *Stage 0* lists the kit: a text description of the design and its style, a lined-up three-view, two or three cross-sections, the key numbers, a painted 3/4 view, and close-ups of the details that matter. When a piece is missing, stop and give the user the prompt for it.
+**Gather first (step 0).** When there is no art yet, `references/art-pipeline.md` makes it with the user: a game `STYLE.md`, questions about the object, a hero image they pick, `ref/OBJECT.md`, then each sheet through OpenRouter with `scripts/imagegen.mjs`. `references/reference-art.md` *Stage 0* lists the kit: a text description of the design and its style, a lined-up three-view, two or three cross-sections, the key numbers, a painted 3/4 view, and close-ups of the details that matter. When a piece is missing, stop and give the user the prompt for it.
 
 **Shape from a three-view, not from a painting.** When the shape matters (vehicles, characters, buildings), get an orthographic three-view of the design: top, side and front at one scale, cross-sections, and the key numbers. `references/reference-art.md` has the image-model prompt that produced one, the checks to run on it, and how to trace it into the build. Before writing code, crop each view, Read it at full size, and list its shape traits (profile lines, steps, cross-section shape, fillets) as spec checks. A painted 3/4 view only fixes the style; matched by eye, it gives a generic shape that passes every check.
 
@@ -469,5 +470,6 @@ If the session has no Artifact tool, tell the user to open the `.html` locally i
 | `references/kit-api.md` | You need an option not in the table above, morph targets, or raw glTF-Transform |
 | `references/gltf-rules.md` | Fixing a GLB not made with the kit, a validate code you don't understand, or UV mapping technique (seams, density, poles) |
 | `references/game-code.md` | Handing off: loading, sockets, AnimationMixer, cloning skinned models |
+| `references/art-pipeline.md` | Step 0 with no art yet: the style doc, the questions, the hero image, `OBJECT.md`, and `imagegen.mjs` (OpenRouter) for every sheet |
 | `references/reference-art.md` | Step 0: the reference kit to gather and the image-model prompts for it; checking a three-view, tracing it into the build, overlaying renders on it |
 | `references/details.md` | The details pass: the inventory format, tracing details from two views, Blender recipes (windows, flat panes, frames, grooves, slots), function checks, per-detail checks |

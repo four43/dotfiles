@@ -339,3 +339,62 @@ test('look --focus frames a point or a node with the whole model drawn; --eye re
   assert.ok(fs.existsSync(path.join(tmp, 'eye.png')));
   assert.equal(run('look.mjs', glb, '--eye', 'nope', '--out', path.join(tmp, 'e2.png')).status, 1);
 });
+
+test('imagegen.mjs builds the request from STYLE.md + OBJECT.md, writes the image and its sidecar; blueprint sends no style images', async () => {
+  const sharp = (await import('sharp')).default;
+  const http = await import('node:http');
+  const { execFile } = await import('node:child_process');
+  const dir = fs.mkdtempSync(path.join(tmp, 'imagegen-'));
+  const img = (f, rgb, w = 3000) => sharp({ create: { width: w, height: 1000, channels: 3, background: rgb } }).jpeg().toFile(path.join(dir, f));
+  await img('a.jpeg', '#f9d279'); await img('b.jpeg', '#cb753f'); await img('pal.jpeg', '#7d543b'); await img('hero.jpeg', '#2b9a9a', 800);
+  fs.writeFileSync(path.join(dir, 'STYLE.md'), [
+    '#### Prompt Block (60 Words)', '', '> Cozy toy style,', '> golden light.', '',
+    '#### Vehicle Prompt Block', '', '> Plump fuselage.', '',
+    '#### Blueprints', '', '> Pure black line art on white.', '',
+    '#### Texture References', '', '> Flat neutral light.', '',
+    '### Reference Images', '', '| Use | Images | Notes |', '| --- | --- | --- |',
+    '| **Vehicle style** | `a.jpeg`, `b.jpeg` | x |', '| **Palette & materials** | `pal.jpeg` | x |', ''].join('\n'));
+  fs.writeFileSync(path.join(dir, 'OBJECT.md'), ['# Twin', '', '#### Object Prompt Block', '', '> Twin-prop, 3 blades.', '',
+    '#### Generation', '', '- Style: `STYLE.md`', '- Style refs: Vehicle style', '- Style blocks: Prompt Block, Vehicle Prompt Block', '- Design: `hero.jpeg`', ''].join('\n'));
+  const png = await sharp({ create: { width: 64, height: 36, channels: 3, background: '#ffffff' } }).png().toBuffer();
+  const got = [];
+  const server = http.createServer((req, res) => {
+    let b = ''; req.on('data', c => b += c); req.on('end', () => {
+      got.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(b) });
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64'), media_type: 'image/png' }], usage: { cost: 0.04 } }));
+    });
+  });
+  await new Promise(r => server.listen(0, r));
+  const env = { ...process.env, OPENROUTER_API_KEY: 'k', OPENROUTER_BASE_URL: `http://127.0.0.1:${server.address().port}/api/v1` };
+  const gen = (...a) => new Promise(r => execFile('node', [path.join(SKILL, 'scripts', 'imagegen.mjs'), '--object', path.join(dir, 'OBJECT.md'), ...a], { env, encoding: 'utf8' }, (e, stdout, stderr) => r({ code: e?.code ?? 0, out: stdout + stderr })));
+  try {
+    const art = await gen('--prompt', 'concept', '--out', path.join(dir, 'out', 'c1.jpg'));
+    assert.equal(art.code, 0, art.out);
+    const b = got[0].body;
+    assert.equal(got[0].url, '/api/v1/images'); assert.equal(got[0].auth, 'Bearer k');
+    assert.equal(b.model, 'google/gemini-nano-banana-3');
+    assert.equal(b.input_references.length, 3, 'two style images + the design');
+    assert.match(b.prompt, /Images 1-2: STYLE references only \(a\.jpeg, b\.jpeg\)[\s\S]*Image 3: THE DESIGN \(hero\.jpeg\)/);
+    assert.match(b.prompt, /Cozy toy style, golden light\.[\s\S]*Plump fuselage\.[\s\S]*Twin-prop, 3 blades\.[\s\S]*Task:\nconcept/);
+    const first = await sharp(Buffer.from(b.input_references[0].image_url.url.split(',')[1], 'base64')).metadata();
+    assert.equal(Math.max(first.width, first.height), 1536, 'references are scaled down to 1536 px');
+    assert.ok(fs.existsSync(path.join(dir, 'out', 'c1.png')), 'extension follows the returned media type');
+    const side = JSON.parse(fs.readFileSync(path.join(dir, 'out', 'c1.png.json'), 'utf8'));
+    assert.equal(side.cost, 0.04); assert.deepEqual(side.size, [64, 36]);
+
+    const bp = await gen('--preset', 'blueprint', '--prompt', 'three-view', '--out', path.join(dir, 'tv.png'));
+    assert.equal(bp.code, 0, bp.out);
+    assert.equal(got[1].body.input_references.length, 1, 'blueprint sends the design only');
+    assert.match(got[1].body.prompt, /Pure black line art on white\./); assert.doesNotMatch(got[1].body.prompt, /golden light/);
+
+    const tx = await gen('--preset', 'texture', '--prompt', 'livery', '--out', path.join(dir, 'tx.png'));
+    assert.equal(tx.code, 0, tx.out);
+    assert.equal(got[2].body.input_references.length, 2, 'texture sends the palette + design');
+    assert.match(got[2].body.prompt, /PALETTE and MATERIAL references only \(pal\.jpeg\)[\s\S]*Flat neutral light\./);
+
+    const bad = await gen('--refs', 'Nope', '--prompt', 'x', '--out', path.join(dir, 'x.png'));
+    assert.equal(bad.code, 2); assert.match(bad.out, /no Reference Images row "Nope". Rows: "Vehicle style", "Palette & materials"/);
+    assert.equal(got.length, 3, 'a bad request is never sent');
+  } finally { server.close(); }
+});
