@@ -133,6 +133,10 @@ what a prompt doesn't say.
 
 ## 5. The sheets
 
+Before the first detail sheet, write the object's **detail level** into `OBJECT.md`: what is modelled, what is
+painted, what is left out, read off the hero image. Detail prompts name only parts the hero shows. Otherwise the
+sheets come back as engineering drawings (shock struts, brakes, rivets) and the model drifts toward them.
+
 One at a time. Read each at full size, run the checks in `reference-art.md` (*Check the sheet before tracing
 it*), and show the user before asking for the next. Write the task prompts to files next to the sheets, so a
 sheet can be regenerated exactly (the `.json` sidecar also records the full request).

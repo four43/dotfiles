@@ -68,9 +68,14 @@ A details sheet (resource 6) for the parts the three-view draws too small:
 ```
 Using the attached <thing> as the design, draw close-up orthographic details of the <windscreen / door /
 landing gear> at a larger scale: front and side views, clean black line art on white, no perspective, no
-shadows. Show every pane, frame, hinge, handle and fastener, with its count, and mark its position on a
-small side-view silhouette of the whole <thing> at the same scale as the three-view.
+shadows. Draw it at the design's own level of detail: only the parts the design shows, with their counts and
+sizes; mark its position on a small side-view silhouette of the whole <thing> at the same scale as the
+three-view.
 ```
+
+A detail sheet draws as much detail as its prompt names: list mechanical parts (shock strut, brake, leaf
+spring) and it draws an engineering manual, whatever the design looks like. Name only what the design shows, and
+write the object's detail level (what is modelled, what is painted, what is left out) in its description first.
 
 Fill in the numbers. Say every count you care about (blades, windows, wheels): the model will otherwise
 choose, and may choose differently in each view.
