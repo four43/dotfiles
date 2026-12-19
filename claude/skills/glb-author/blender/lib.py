@@ -262,6 +262,70 @@ def socket(name, parent, loc):
     return e
 
 
+# ---------------------------------------------------------------- parts (destructible vehicles)
+def empty(name, loc, parent=None, size=0.1):
+    """An empty placed in world space (loc is world coordinates even with a parent)."""
+    e = bpy.data.objects.new(name, None)
+    bpy.context.collection.objects.link(e)
+    e.empty_display_size = size
+    if parent is not None:
+        e.parent = parent
+        e.matrix_parent_inverse = parent.matrix_world.inverted()
+    e.matrix_world = Matrix.Translation(Vector(loc))
+    return e
+
+
+def adopt(child, parent):
+    """Parent child to parent without moving it in the world."""
+    bpy.context.view_layer.update()
+    child.parent = parent
+    child.matrix_parent_inverse = parent.matrix_world.inverted()
+
+
+def centroid(obs):
+    """World volume centroid (the CG at uniform density) and volume of closed meshes.
+    Falls back to the bounding-box centre for open or flat meshes (|volume| ~ 0)."""
+    bpy.context.view_layer.update()
+    V, C = 0.0, Vector()
+    lo, hi = Vector((1e9,) * 3), Vector((-1e9,) * 3)
+    for ob in obs:
+        M, me = ob.matrix_world, ob.data
+        ws = [M @ v.co for v in me.vertices]
+        for w in ws:
+            lo = Vector(map(min, lo, w)); hi = Vector(map(max, hi, w))
+        for p in me.polygons:
+            vs = [ws[i] for i in p.vertices]
+            for k in range(1, len(vs) - 1):
+                a, b, c = vs[0], vs[k], vs[k + 1]
+                v = a.dot(b.cross(c)) / 6
+                V += v; C += v * (a + b + c) / 4
+    if abs(V) < 1e-9:
+        return (lo + hi) / 2, 0.0
+    return C / V, abs(V)
+
+
+def parts(root, groups, prefix='part_'):
+    """One node per breakable part: {name: [meshes]} -> {name: empty 'part_<name>'} under root,
+    each empty at its meshes' volume centroid (CG), meshes adopted in place.
+    The game keeps each node's rest position, so a part can detach and fly about its own CG."""
+    out = {}
+    for name, obs in groups.items():
+        c, _ = centroid(obs)
+        out[name] = empty(f'{prefix}{name}', c, root)
+        for ob in obs:
+            adopt(ob, out[name])
+    return out
+
+
+def hinge(name, part, loc, *meshes):
+    """A pivot empty 'hinge_<name>' at the joint (world loc) under a part; meshes adopted in place.
+    Animate the hinge, never the part (the part's position is its CG, not its joint)."""
+    h = empty(f'hinge_{name}', loc, part)
+    for m in meshes:
+        adopt(m, h)
+    return h
+
+
 def tag(ob, order=(0, 1, 2), tone=None, scale=1.0):
     """Write 'grain' (current local coords, axes reordered so the long axis is first) and 'tone' onto a mesh."""
     me = ob.data

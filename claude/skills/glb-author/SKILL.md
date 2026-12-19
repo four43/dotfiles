@@ -47,6 +47,7 @@ Chromium comes from Playwright's cache. If look.mjs says no Chromium was found, 
 - **A game with its own frame wins.** If the game already loads models another way (an aircraft facing −Z with its origin at the centre of gravity, wheels at y=−1.27), build to the game and declare it in the spec's `frame` (section 1). validate and look then check and render against it. Don't fight a working game contract.
 - **Names:** `A-Z a-z 0-9 _ -` only, and unique. three.js strips `. : / [ ]` and spaces, so `Arm.L` becomes `ArmL` and lookups and clips break. Use `Arm_L`, `wheel_FL`, `Socket_Hitch`.
 - **Pivots:** every part that moves is (or hangs from) a node whose **origin is the joint**: hinge, axle, hip, neck. Animation rotates that node. `anchor` = **the side of the shape that touches the joint**: a leg hanging from a hip is `'top'`, a tail sticking out the back is `'front'`, a lid hinged at its back edge is `'back'`.
+- **Vehicles are built in parts (destructible):** every piece that could break off (wing, strut, tail, gear leg, wheel, prop, door) is **its own mesh** under a `part_<name>` node whose **origin is that part's CG** (its volume centroid). The game keeps each part's rest position, so a part can detach and tumble about its own centre. Moving pieces hang from a `hinge_<name>` pivot empty on the joint line inside their part (pivot = joint, part = CG: never animate a part node). Things carried by a part go with it (struts with their wing, prop with the engine). Never join, decimate or bake across a part boundary. In Blender: `lib.parts(root, {name: [meshes]})` and `lib.hinge(...)`.
 - **Sockets:** empty nodes named `Socket_<Thing>`, made with `m.socket()`. Game code finds them with `getObjectByName`.
 - **Rigging:** rigid parts → node rig, no skin (wheels, doors, arms, most low-poly animals). Skin only when one continuous surface must bend.
 - **Blender builds:** one baked texture (`<name>_col.png`, embedded as JPEG) and one material per model; glowing parts keep their own emissive material. The bullets on colours, UVs and shading below are about the kit.
@@ -203,6 +204,7 @@ Blender's frame while building: **Z up, front faces −Y, +X is the model's left
 | `wood(name, dark, mid, light)` `paint(name, base, var)` `foliage(name, dark, mid, light)` `emissive(name, color, strength)` | procedural materials; all but emissive add crease shadow (AO) and worn edges (Bevel node) |
 | `join(objs, name)` | one mesh, sharp edges from 32° |
 | `socket(name, parent, loc)` | empty `Socket_<Thing>` |
+| `parts(root, {name: [meshes]})` `hinge(name, part, loc, *meshes)` `centroid(obs)` `empty(name, loc, parent)` `adopt(child, parent)` | destructible parts: one `part_<name>` empty per group at its meshes' volume centroid, meshes adopted in place; `hinge_<name>` pivots at joints inside a part. Returns `{name: node}` |
 | `shared_clip(name, objs)` | one action, one glTF clip, that moves several objects. Call it with them at rest, then key them |
 | `bake_export(objs, out, tex, extra=[empties], keep=[unbaked meshes], anim, open_ok=[])` | check the master's topology (`check_master`), smart-UV all `objs` into one atlas, bake the base colour, swap to one textured material, export |
 | `lods(master, out, name, tris=(…), cards=3, material, sockets=[…], keep=[…])` | the levels from a baked master, in one GLB (next section) |
@@ -210,7 +212,9 @@ Blender's frame while building: **Z up, front faces −Y, +X is the model's left
 | `far_copy(ob, name, ratio)` + `export([far], path)` | a single decimated copy with the same UVs, clamped to the ground (a quick far model without the level pipeline) |
 | `frame_at` `rrect` `prism` `ring_prism` `boolean(ob, cutters, name, op)` `plane_fit` `flat_pane` | details cut into a finished skin: recessed windows, frames, flat panes of glass on a curve, grooves, slots (`references/details.md`) |
 
-Hierarchy for moving parts: build the meshes in place (world coordinates), make an empty at each joint, parent the mesh to it keeping its world placement (`child.matrix_parent_inverse = parent.matrix_world.inverted()`), animate the empty. See `signpost.blend.py`.
+Hierarchy for moving parts: build the meshes in place (world coordinates), make an empty at each joint, parent the mesh to it keeping its world placement (`lib.adopt`), animate the empty. See `signpost.blend.py`.
+
+**Vehicles: build one part at a time.** One function per part (`build_wing()`, `build_gear()`…) that returns its meshes in world coordinates. Build it, render it, compare it with its drawing crops, then go to the next part. Blender results are much better this way than from one script that makes the whole vehicle at once: a mistake stays in one part, and each check is small. At the end, group them (`P = lib.parts(root, {'wing': wing, 'gear': gear, ...})`), add the hinges (`lib.hinge('aileronL', P['wing'], joint, aileron_mesh)`), then the sockets and clips. `bake_export` bakes them into one atlas and keeps the meshes separate. `lods()` takes one master mesh, so it is for single-mesh props; for a vehicle, make a far level by decimating each part's meshes on their own (a Decimate modifier per mesh) under the same part and hinge nodes.
 
 ### Master and levels of detail
 
