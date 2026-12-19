@@ -53,7 +53,7 @@ Example: `flight-sim/docs/specs/style-ref/STYLE.md`.
 ### API check (once per style, and after any change to it)
 
 An OpenRouter render must look like the app's. Regenerate two of the style images' subjects through the API
-with `--draft`, and put each beside its original:
+with `--draft`, and put each beside its original (`magick a.jpeg b.png -resize 1000x +append cmp.jpg`):
 
 ```bash
 node $SKILL/scripts/imagegen.mjs --style STYLE.md --refs "Vehicle style" --block "Prompt Block" \
@@ -62,6 +62,14 @@ node $SKILL/scripts/imagegen.mjs --style STYLE.md --refs "Vehicle style" --block
 
 List what drifted (outlines, too glossy, too many colours, realistic proportions) and turn each into a line of
 `STYLE.md`, usually a "never" rule. Two rounds with no drift: the style is ready.
+
+Look at a crop of each at full size, not only the side by side: contour lines and a painted finish only show
+up close. Name the medium positively in the prompt block ("a real-time 3D render, like a stylized Unreal or
+Blender Cycles game"): texture words such as "hand-painted" pulled Nano Banana 3 into a storybook illustration
+with ink edges, and "no outlines" alone did not stop it.
+
+Describing a style image's own subject makes the model copy that image almost shot for shot: that shows the
+rendering matches, nothing more. Also run one subject the style images don't show.
 
 ## 2. Questions about the object
 
@@ -82,7 +90,7 @@ Ask the user, a few at a time, and write the answers into a draft `ref/OBJECT.md
 
 ## 3. Design: iterate to a hero image
 
-With the draft object block, make 3–4 concepts with `--draft` (about a tenth of the full model's cost), show
+With the draft object block, make 3–4 concepts with `--draft` (1K: about $0.05 each), show
 them side by side, and ask which is closest and what to change. Feed a chosen concept back as `--design` with
 the change in `--prompt` until the user accepts one. Then render it once more at full quality, with the chosen
 concept as `--design`, and save it as `ref/hero.png`: from here on it *is* the design. Changing the design
@@ -172,8 +180,10 @@ node $SKILL/scripts/imagegen.mjs [--object OBJECT.md] [--style STYLE.md] [--pres
 - The prompt says what each image is ("Images 1–4: STYLE references only … Image 5: THE DESIGN"), so the
   model doesn't take a style image's plane for the design.
 - References are scaled to 1536 px on the long edge before sending. Up to 14 images per request.
-- **Models:** default `google/gemini-nano-banana-3` at 2K; `--draft` = `google/gemini-3.1-flash-image` at 1K
-  for iteration. `google/gemini-3-pro-image` is the alternative full model. Check a model's aspect ratios and
+- **Models:** default `google/gemini-nano-banana-3`, at 2K, or 1K with `--draft` (about $0.05 a 1K image in
+  Dec 2026). The cheaper-looking `google/gemini-3.1-flash-image` (Nano Banana 2) cost more at 1K in tests and
+  drifted from the style (glossy plastic, wrong plane type): don't use it to judge a style.
+  `google/gemini-3-pro-image` is the alternative full model. Check a model's aspect ratios and
   resolutions with `curl -s https://openrouter.ai/api/v1/images/models | jq '.data[] | select(.id=="<id>")'`.
 - **Output:** the image (its extension follows what the model returned) and `<out>.json` with the model, the
   full prompt, the images sent, size, cost and time.

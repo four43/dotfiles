@@ -16,14 +16,14 @@
 //   --design <image>        a design image (repeatable; added to OBJECT.md's)
 //   --prompt <text> | --prompt-file <file>   the task: what to draw
 //   --out <file>            output image (extension follows the returned type); a <out>.json sidecar records the request
-//   --model <id>            default google/gemini-nano-banana-3; --draft = google/gemini-3.1-flash-image at 1K
+//   --model <id>            default google/gemini-nano-banana-3; --draft = 1K instead of 2K, for iterating
 //   --aspect 16:9  --res 2K  --transparent  --dry-run (print the request, send nothing)
 // Env: OPENROUTER_API_KEY (required unless --dry-run), OPENROUTER_BASE_URL (default https://openrouter.ai/api/v1)
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 
-const MODEL = 'google/gemini-nano-banana-3', DRAFT = 'google/gemini-3.1-flash-image';
+const MODEL = 'google/gemini-nano-banana-3';
 const MAX_REFS = 14, REF_EDGE = 1536;
 const PRESETS = ['art', 'blueprint', 'texture'];
 
@@ -139,7 +139,7 @@ const prompt = [
   `Task:\n${task}`,
 ].filter(Boolean).join('\n\n');
 
-const model = opt['--model'] ?? (opt['--draft'] ? DRAFT : MODEL);
+const model = opt['--model'] ?? MODEL;
 const body = { model, prompt, aspect_ratio: opt['--aspect'] ?? '16:9', resolution: opt['--res'] ?? (opt['--draft'] ? '1K' : '2K'), response_format: 'b64_json' };
 if (opt['--transparent']) body.background = 'transparent';
 
