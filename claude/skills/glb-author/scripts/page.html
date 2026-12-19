@@ -81,6 +81,10 @@ const setPass = pass => model.traverse(o => {
     } else o.material = new THREE.MeshStandardMaterial({ color: '#c8c2b8', transparent: true, opacity: 0.3, depthWrite: false });
   }
   if (pass === 'lit') o.material = orig.get(o);
+  if (pass === 'eye') { // seen from inside: draw both sides, so skin that blocks the view shows (glass is baked dark)
+    if (!o.userData.__eyeMat) o.userData.__eyeMat = [].concat(orig.get(o)).map(m => Object.assign(m.clone(), { side: THREE.DoubleSide }));
+    o.material = Array.isArray(orig.get(o)) ? o.userData.__eyeMat : o.userData.__eyeMat[0];
+  }
   if (pass === 'uv') o.material = o.geometry.attributes.uv ? UVMAT.uv : UVMAT.none;
   if (pass === 'faces-back') { // inside of faces: red unless the original material is double-sided
     const ds = [].concat(orig.get(o)).some(m => m.side === THREE.DoubleSide);
@@ -108,6 +112,13 @@ if (O.zoom && focusHasMesh) { // isolate: hide meshes outside the zoomed node so
 }
 // an empty (socket/pivot): frame the area around it and keep the whole model visible for context
 let box = O.zoom && !focusHasMesh ? new THREE.Box3().setFromCenterAndSize(focus.getWorldPosition(new THREE.Vector3()), new THREE.Vector3(1, 1, 1).multiplyScalar(modelBig * 0.35)) : boxOf(focus);
+// --focus: frame one feature with the whole model drawn around it (a node, or a point "x,y,z[,r]" in glTF metres
+// as stored in the GLB, before the spec frame's turn), for a feature that is part of a bigger mesh, such as a window cut into a fuselage). Nothing is hidden.
+if (O.focus) {
+  const m = O.focus.split(',').map(Number);
+  if (m.length >= 3 && m.every(Number.isFinite)) box = new THREE.Box3().setFromCenterAndSize(model.localToWorld(new THREE.Vector3(m[0], m[1], m[2])), new THREE.Vector3(1, 1, 1).multiplyScalar(2 * (m[3] ?? modelBig * 0.12)));
+  else { const n = model.getObjectByName(O.focus); if (!n) throw new Error(`--focus ${O.focus}: no node by that name, and not x,y,z[,r]`); box = boxOf(n); box.expandByScalar(box.getSize(new THREE.Vector3()).length() * 0.3); }
+}
 if (O.sheet === 'anim' && clip) { // frame over every sampled pose so the camera doesn't move between frames
   for (let i = 0; i <= 16; i++) { pose(clip.duration * i / 16); box.union(boxOf(focus)); }
   pose(0);
@@ -125,13 +136,19 @@ const grid = new THREE.GridHelper(gridN * cell, gridN, '#777', '#bbb');
 grid.position.set(Math.round(ctr.x / cell) * cell, GROUND, Math.round(ctr.z / cell) * cell);
 const furniture = [grid];
 const outline = new THREE.Box3Helper(box.clone(), '#ff8c00');
-scene.add(grid); if (!O.zoom && O.sheet !== 'anim') { scene.add(outline); furniture.push(outline); }
+scene.add(grid); if (!O.zoom && !O.focus && O.sheet !== 'anim') { scene.add(outline); furniture.push(outline); }
 
 // ---- cameras ----
 // glTF: the model faces +Z, so ITS left side is +X and its right side is -X
 const DIRS = { front: [0, 0, 1], back: [0, 0, -1], left: [1, 0, 0], right: [-1, 0, 0], top: [0, 1, 0], bottom: [0, -1, 0], '34': [1, 0.75, 1.15], '34back': [-1, 0.75, -1.15] };
-const LABEL = { front: 'FRONT (cam +Z; screen-right = +X)', back: 'BACK (cam -Z; screen-right = -X)', left: "model's LEFT (cam +X; front is <-)", right: "model's RIGHT (cam -X; front is ->)", top: 'TOP (front at bottom; +X right)', bottom: 'BOTTOM (cam -Y; front at bottom; +X left)', '34': '3/4 front-left (cam +X+Y+Z)', '34back': '3/4 back-right (cam -X+Y-Z)' };
+const LABEL = { eye: `EYE at ${O.eye} looking front (${O.fov ?? 75} deg, ${O.pitch ?? 5} deg down)`, front: 'FRONT (cam +Z; screen-right = +X)', back: 'BACK (cam -Z; screen-right = -X)', left: "model's LEFT (cam +X; front is <-)", right: "model's RIGHT (cam -X; front is ->)", top: 'TOP (front at bottom; +X right)', bottom: 'BOTTOM (cam -Y; front at bottom; +X left)', '34': '3/4 front-left (cam +X+Y+Z)', '34back': '3/4 back-right (cam -X+Y-Z)' };
 function camera(view) {
+  if (view === 'eye') { // --eye Socket: what someone at that socket sees, looking toward the model's front
+    const s = model.getObjectByName(O.eye); if (!s) throw new Error(`--eye ${O.eye}: no node by that name`);
+    const p = s.getWorldPosition(new THREE.Vector3()), cam = new THREE.PerspectiveCamera(+(O.fov ?? 75), 1, 0.01, modelBig * 100);
+    cam.position.copy(p); cam.lookAt(p.clone().add(new THREE.Vector3(0, -Math.tan((+(O.pitch ?? 5)) * Math.PI / 180), 1)));
+    cam.updateMatrixWorld(); cam.updateProjectionMatrix(); return cam;
+  }
   const d = new THREE.Vector3(...DIRS[view]).normalize();
   const persp = view.startsWith('34');
   // half-size of the bbox as seen from this view, so the subject fills the tile
@@ -149,9 +166,10 @@ function camera(view) {
 const tiles = []; // { view, pass, label, t, helpers }
 const sheet = O.sheet || 'geo';
 const views = (O.view || '').split(',').filter(Boolean);
-for (const v of views) if (!DIRS[v]) throw new Error(`--view ${v}: use ${Object.keys(DIRS).join(', ')}`);
+if (O.eye && !views.length) views.push('eye');
+for (const v of views) if (!DIRS[v] && !(v === 'eye' && O.eye)) throw new Error(`--view ${v}: use ${Object.keys(DIRS).join(', ')}`);
 const hasSkin = (() => { let s = false; model.traverse(o => { if (o.isSkinnedMesh) s = true; }); return s; })();
-if (sheet === 'geo') for (const v of views.length ? views : ['front', 'left', '34', 'back', 'right', 'top']) tiles.push({ view: v, pass: 'lit', label: LABEL[v] });
+if (sheet === 'geo') for (const v of views.length ? views : ['front', 'left', '34', 'back', 'right', 'top']) tiles.push({ view: v, pass: v === 'eye' ? 'eye' : 'lit', label: LABEL[v] });
 if (sheet === 'diag') tiles.push(
   { view: '34', pass: 'faces', label: 'FACES 3/4 front (red = inside showing: hole/flipped)' },
   { view: '34back', pass: 'faces', label: 'FACES 3/4 back-left' },
@@ -178,7 +196,8 @@ const skinBones = []; model.traverse(o => { if (o.isSkinnedMesh) for (const b of
 const showHelpers = on => { axes.forEach(a => (a.visible = on)); skelHelpers.forEach(h => (h.visible = on)); };
 
 const labels = []; // drawn later in 2D
-const bg = { uv: '#e9eef2', lit: '#e9eef2', clay: '#e9eef2', wire: '#ffffff', ghost: '#ffffff', faces: '#e9eef2', weights: '#ffffff' };
+const hlines = []; // eye tiles: horizon lines, drawn later in 2D
+const bg = { eye: '#e9eef2', uv: '#e9eef2', lit: '#e9eef2', clay: '#e9eef2', wire: '#ffffff', ghost: '#ffffff', faces: '#e9eef2', weights: '#ffffff' };
 tiles.forEach((tile, i) => {
   const cx = (i % cols) * TW, cyTop = Math.floor(i / cols) * TW, cy = (rows - 1 - Math.floor(i / cols)) * TW;
   if (tile.t != null) pose(tile.t); else pose(O.t ?? 0);
@@ -193,6 +212,10 @@ tiles.forEach((tile, i) => {
     const bgc = scene.background; scene.background = null;
     setPass('faces-front'); R.render(scene, cam); R.autoClear = true; scene.background = bgc;
   } else R.render(scene, cam);
+  if (tile.view === 'eye') { // eye-level horizon and 10/20 deg below it, so the view over the nose can be read off
+    const eyeP = cam.position;
+    for (const dn of [0, 10, 20]) { const p = eyeP.clone().add(new THREE.Vector3(0, -Math.tan(dn * Math.PI / 180), 1).multiplyScalar(100)).project(cam); hlines.push({ y: cyTop + (1 - p.y) / 2 * TW, x0: cx, x1: cx + TW, text: dn ? `${dn} deg down` : 'horizon' }); }
+  }
   if (O.zoom && !focusHasMesh) { const p = focus.getWorldPosition(new THREE.Vector3()).project(cam); labels.push({ x: cx + (p.x + 1) / 2 * TW, y: cyTop + (1 - p.y) / 2 * TW, text: focus.name + ' (magenta)', right: cx + TW, rank: -1 }); }
   if (tile.helpers) for (const o of marks) {
     const p = o.getWorldPosition(new THREE.Vector3()).project(cam);
@@ -214,6 +237,7 @@ tiles.forEach((tile, i) => {
   const w = c.measureText(tile.label).width; c.fillStyle = 'rgba(255,255,255,0.85)'; c.fillRect(x + 4, y + 4, w + 8, 20); c.fillStyle = '#000'; c.fillText(tile.label, x + 8, y + 7);
 });
 c.font = '12px sans-serif';
+for (const h of hlines) { c.strokeStyle = '#00c8ff'; c.lineWidth = 2; c.setLineDash([10, 6]); c.beginPath(); c.moveTo(h.x0, h.y); c.lineTo(h.x1, h.y); c.stroke(); c.setLineDash([]); c.font = 'bold 13px sans-serif'; c.fillStyle = '#00c8ff'; c.fillText(h.text, h.x1 - 110, h.y - 4); }
 labels.sort((a, b) => a.rank - b.rank); // sockets first, then bones, then other empties
 for (const l of labels) { // spaced labels only: skip ones that would overlap an earlier label
   if (labels.some(o => o !== l && o.drawn && Math.abs(o.x - l.x) < 70 && Math.abs(o.y - l.y) < 14)) continue;
@@ -224,7 +248,7 @@ let triCount = 0; // drawn triangles
 model.traverse(o => { if (o.isMesh && !o.userData.helper) triCount += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; });
 const f = v => v.toFixed(2);
 c.font = '13px monospace'; c.fillStyle = '#000';
-c.fillText(`${O.name}${LEVEL != null ? ` lod${LEVEL} of ${lodNodes.length}` : ''} | ${O.zoom ? 'zoom ' + O.zoom + ' ' : ''}bbox ${f(size.x)} x ${f(size.y)} x ${f(size.z)} m | grid cell ${cell} m at y=${GROUND} |${O.turn ? ` front ${O.front} turned to FRONT |` : ''} ${triCount} tris | clips: ${gltf.animations.map(a => a.name).join(', ') || 'none'}${clip && sheet !== 'anim' ? ` | posed ${clip.name} t=${O.t ?? 0}` : ''}`, 6, TW * rows + 6);
+c.fillText(`${O.name}${LEVEL != null ? ` lod${LEVEL} of ${lodNodes.length}` : ''} | ${O.zoom ? 'zoom ' + O.zoom + ' ' : ''}${O.focus ? 'focus ' + O.focus + ' ' : ''}bbox ${f(size.x)} x ${f(size.y)} x ${f(size.z)} m | grid cell ${cell} m at y=${GROUND} |${O.turn ? ` front ${O.front} turned to FRONT |` : ''} ${triCount} tris | clips: ${gltf.animations.map(a => a.name).join(', ') || 'none'}${clip && sheet !== 'anim' ? ` | posed ${clip.name} t=${O.t ?? 0}` : ''}`, 6, TW * rows + 6);
 const gl = R.getContext(), dbg = gl.getExtension('WEBGL_debug_renderer_info');
 window.__done = { png: out.toDataURL('image/png'), renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '?', bbox: { min: box.min.toArray(), max: box.max.toArray() }, cell, tris: triCount, labels: labels.filter(l => l.drawn).length + '/' + labels.length, droppedSockets: labels.filter(l => !l.drawn && l.rank === 0).map(l => l.text) };
 </script>

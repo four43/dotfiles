@@ -212,6 +212,17 @@ if (spec) {
     if (c.duration && Math.abs(dur - c.duration) > 0.02) FAIL('CLIP_DURATION', `${nm} lasts ${f2(dur)}s, spec ${c.duration}s`);
     for (const nn of c.moves ?? []) if (!a.listChannels().some(ch => ch.getTargetNode()?.getName() === nn)) FAIL('CLIP_TARGET', `${nm} does not animate "${nn}"`);
   }
+  // details: the inventory of small features traced from the reference (SKILL.md, the details pass)
+  const isBox = v => Array.isArray(v) && v.length === 4 && v.every(Number.isFinite);
+  for (const [i, d] of (spec.details ?? []).entries()) {
+    const id = `details[${i}]${d?.name ? ` "${d.name}"` : ''}`;
+    if (!d?.name || !d?.check) FAIL('DETAIL_SPEC', `${id}: needs "name" and "check" (a yes/no question naming the tile it is judged from)`);
+    if (!d?.crops || !Object.keys(d.crops).length || !Object.values(d.crops).every(isBox)) FAIL('DETAIL_SPEC', `${id}: needs "crops": {"side": [x, y, w, h], "top": [...]} in the drawing's pixels, the regions refsheet.py overlay --crop checks`);
+    if (d?.focus != null && !(Array.isArray(d.focus) && d.focus.length >= 3 && d.focus.every(Number.isFinite)) && typeof d.focus !== 'string') FAIL('DETAIL_SPEC', `${id}: "focus" is a node name or [x, y, z, r] in the GLB's metres (look.mjs --focus)`);
+    for (const nm of d?.nodes ?? []) if (!names.has(nm)) FAIL('MISSING_NODE', `${id}: "${nm}" not found${nearest(nm, all).length ? `; did you mean ${nearest(nm, all).join(' or ')}?` : ''}`);
+  }
+  if (spec.details?.length) notes.push(`details: ${spec.details.length} listed (${spec.details.map(d => d.name).join(', ')}): judge each with refsheet.py overlay --crop and look.mjs --focus`);
+  else if (spec.detail === 'close-up') WARN('NO_DETAILS', 'close-up model with no "details" inventory in the spec: list every window, door, light, hinge and tab the reference shows (SKILL.md, the details pass)');
   const b = spec.budget ?? {};
   const T = lod0Nodes ? lod0Nodes.reduce((t, n) => t + n.getMesh().listPrimitives().reduce((u, p) => u + tris(p), 0), 0) : drawnTris(doc);
   if (b.tris && T > b.tris) FAIL('TRI_BUDGET', `${T} tris${lod0Nodes ? ' in lod0' : ''} > ${b.tris}`);

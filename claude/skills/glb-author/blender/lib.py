@@ -834,3 +834,154 @@ def lods(master, out_glb, name, tris=(6000, 2500, 800), cards=3, card_tex=512, n
     print(f'[lib] wrote {out_glb}: {counts[0]} tris; levels ' + ', '.join(f'lod{k} {t}' for k, t in enumerate(counts)) +
           f' (master {_tris(master)})')
     return meshes
+
+
+# ---------------------------------------------------------------- details: windows, panes, grooves, slots
+# Cut into a finished skin with booleans. A cutter is a prism of a 2D outline laid in a frame on the surface
+# (frame_at): u, v across the surface, w out of it. See references/details.md for the recipes.
+
+def frame_at(origin, normal, along):
+    """4x4 frame on a surface: u = `along` projected onto it, v = w x u, w = the outward normal."""
+    w = Vector(normal).normalized()
+    along = Vector(along)
+    u = (along - w * along.dot(w)).normalized()
+    m = Matrix((u, w.cross(u), w)).transposed().to_4x4()
+    m.translation = Vector(origin)
+    return m
+
+
+def rrect(w, h, r, seg=8):
+    """Rounded-rectangle outline (CCW, centred), w x h, corner radius r: a window or a hatch."""
+    r = min(r, w / 2 - 1e-4, h / 2 - 1e-4)
+    pts = []
+    for cx, cy, a0 in ((w / 2 - r, h / 2 - r, 0), (-w / 2 + r, h / 2 - r, 90), (-w / 2 + r, -h / 2 + r, 180),
+                       (w / 2 - r, -h / 2 + r, 270)):
+        for k in range(seg + 1):
+            a = (a0 + 90 * k / seg) * D2R
+            pts.append(Vector((cx + r * math.cos(a), cy + r * math.sin(a))))
+    return pts
+
+
+def rounded_poly(pts, k=0.12, seg=4):
+    """A 2D polygon (Vectors) with each corner rounded: a quadratic curve between points k along its two edges."""
+    pts = [Vector(p) for p in pts]
+    out, n = [], len(pts)
+    for i in range(n):
+        a, b, c = pts[i - 1], pts[i], pts[(i + 1) % n]
+        p0, p2 = b.lerp(a, k), b.lerp(c, k)
+        out += [p0 * (1 - t) ** 2 + b * 2 * t * (1 - t) + p2 * t * t for t in (j / seg for j in range(seg + 1))]
+    return out
+
+
+def ccw(outline):
+    """The outline turned counter-clockwise (positive area), as grow and prism expect."""
+    area = sum(a.x * b.y - b.x * a.y for a, b in zip(outline, outline[1:] + outline[:1]))
+    return outline if area >= 0 else outline[::-1]
+
+
+def grow(outline, d):
+    """A CCW outline offset outward by d (negative: inward), corners kept sharp-ish."""
+    out, n = [], len(outline)
+    for i in range(n):
+        a, b, c = outline[i - 1], outline[i], outline[(i + 1) % n]
+        e1, e2 = (b - a).normalized(), (c - b).normalized()
+        m = (Vector((e1.y, -e1.x)) + Vector((e2.y, -e2.x))).normalized()
+        out.append(b + m * d / max(0.5, m.dot(Vector((e1.y, -e1.x)))))
+    return out
+
+
+def prism(name, outline, w0, w1, M, mats):
+    """Closed prism of a 2D outline from w0 to w1 along frame M's w. The w0 cap gets mats[0], the walls and
+    the w1 cap mats[1]: as a boolean cutter with material TRANSFER, the w0 cap becomes the window's glass and
+    the walls its reveal."""
+    bm = bmesh.new()
+    lo = [bm.verts.new((p[0], p[1], w0)) for p in outline]
+    hi = [bm.verts.new((p[0], p[1], w1)) for p in outline]
+    n = len(outline)
+    for i in range(n):
+        bm.faces.new((lo[i], lo[(i + 1) % n], hi[(i + 1) % n], hi[i])).material_index = 1
+    bm.faces.new(list(reversed(lo))).material_index = 0
+    bm.faces.new(hi).material_index = 1
+    bm.transform(M)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    ob = mesh_obj(name, bm)
+    for m in mats:
+        ob.data.materials.append(m)
+    return tag(ob)
+
+
+def ring_prism(name, outer, inner, w0, w1, M, mat):
+    """Closed annulus between two outlines with the same point count, from w0 to w1: a frame round a window
+    (w1 > 0, proud of the skin) or, subtracted, a groove (a panel line, a door outline)."""
+    bm = bmesh.new()
+    rings = [[bm.verts.new((p[0], p[1], w)) for p in pts] for pts, w in ((outer, w0), (outer, w1), (inner, w1), (inner, w0))]
+    n = len(outer)
+    for j in range(4):
+        a, b = rings[j], rings[(j + 1) % 4]
+        for i in range(n):
+            bm.faces.new((a[i], a[(i + 1) % n], b[(i + 1) % n], b[i]))
+    bm.transform(M)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return tag(mesh_obj(name, bm, mat))
+
+
+def boolean(ob, cutters, name, op='DIFFERENCE'):
+    """Apply every cutter to ob in one exact boolean (cutters' materials transferred), clean the cut line
+    (merge doubles, dissolve degenerate faces), delete the cutters. Do all UNIONs before the DIFFERENCEs:
+    a union after a cut can leave edges shared by 3 faces."""
+    coll = bpy.data.collections.new(name)
+    bpy.context.scene.collection.children.link(coll)
+    for c in cutters:
+        for uc in list(c.users_collection):
+            uc.objects.unlink(c)
+        coll.objects.link(c)
+    mod = ob.modifiers.new(name, 'BOOLEAN')
+    mod.operation, mod.operand_type, mod.collection, mod.solver = op, 'COLLECTION', coll, 'EXACT'
+    mod.material_mode = 'TRANSFER'
+    apply_mods(ob)
+    bm = bmesh.new(); bm.from_mesh(ob.data)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+    bmesh.ops.dissolve_degenerate(bm, dist=1e-5, edges=bm.edges[:])
+    bm.to_mesh(ob.data); bm.free()
+    for c in cutters:
+        bpy.data.objects.remove(c)
+    bpy.data.collections.remove(coll)
+    return ob
+
+
+def plane_fit(points, outward, along=(0, 1, 0), round_k=0.12):
+    """The flat plane through 3D corner points (Newell's best fit), its normal turned to agree with `outward`
+    (any vector pointing out of the skin there). Returns (M, outline, flat): the frame (origin = the corners'
+    mean, w = normal), the corners rounded in M's (u, v) as a CCW outline, and how far the corners are off flat
+    (m). Flat panes of glass on a curved skin start here."""
+    P = [Vector(p) for p in points]
+    n = Vector()
+    for a, b in zip(P, P[1:] + P[:1]):
+        n += Vector(((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x), (a.x - b.x) * (a.y + b.y)))
+    if n.dot(Vector(outward)) < 0:
+        n = -n
+    M = frame_at(sum(P, Vector()) / len(P), n, along)
+    loc = [M.inverted() @ p for p in P]
+    outline = ccw(rounded_poly([Vector((q.x, q.y)) for q in loc], k=round_k))
+    return M, outline, max(q.z for q in loc) - min(q.z for q in loc)
+
+
+def flat_pane(name, M, outline, glass, seal, skin, frame=None, recess=0.01, border=0.025, proud=0.006):
+    """A flat pane of glass set into a curved skin, as boolean pieces on plane_fit's frame:
+      fill  -- UNION: a block under the plane, filling where the skin falls below it
+      cap   -- DIFFERENCE: everything above the plane round the pane (the skin is flat there: a facet)
+      glass -- DIFFERENCE: the opening, `recess` deep; its bottom face takes `glass`, its walls `seal`
+      frame -- a separate ring `border` wide, `proud` above the facet, in `frame` (None: no frame)
+    Union all fills first, then subtract caps and glass together:
+        skin = boolean(skin, [p['fill'] for p in panes], 'fills', op='UNION')
+        skin = boolean(skin, [p['cap'] for p in panes] + [p['glass'] for p in panes], 'cuts')
+    Keep neighbouring facets apart (a skin strip between them) and off a mirror line, or the cut leaves edges
+    shared by 3 faces."""
+    facet = grow(outline, border)
+    out = {'fill': prism(f'{name}_fill', facet, -0.3, 0, M, [skin, skin]),
+           'cap': prism(f'{name}_cap', facet, 0, 0.5, M, [skin, skin]),
+           'glass': prism(f'{name}_glass', outline, -recess, 0.4, M, [glass, seal])}
+    if frame:
+        out['frame'] = ring_prism(f'{name}_frame', grow(outline, border * 0.8), grow(outline, 0.003),
+                                  -recess - 0.01, proud, M, frame)
+    return out

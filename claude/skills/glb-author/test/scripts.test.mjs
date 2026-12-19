@@ -311,3 +311,31 @@ lib.bake_export(bpy.context.active_object, os.path.join(os.path.dirname(os.path.
     assert.ok(!fs.existsSync(path.join(dir, 'bad.glb')));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('spec details: malformed entries fail DETAIL_SPEC, missing nodes fail, a close-up model without them warns', () => {
+  const glb = path.join(tmp, 'wagon.glb'), spec = path.join(tmp, 'details.spec.json');
+  const crops = { side: [10, 20, 30, 40] };
+  fs.writeFileSync(spec, JSON.stringify({ detail: 'close-up' }));
+  assert.match(run('validate.mjs', glb, '--spec', spec).stdout, /\[NO_DETAILS\]/);
+  fs.writeFileSync(spec, JSON.stringify({ details: [{ name: 'lamp', check: 'FRONT: a lamp', crops: { side: [1, 2] } }, { name: 'hitch', crops, check: 'x', nodes: ['no_such_node'] }] }));
+  let r = run('validate.mjs', glb, '--spec', spec);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /\[DETAIL_SPEC\] details\[0\] "lamp": needs "crops"/);
+  assert.match(r.stdout, /\[MISSING_NODE\] details\[1\] "hitch": "no_such_node"/);
+  fs.writeFileSync(spec, JSON.stringify({ detail: 'close-up', details: [{ name: 'hitch', crops, focus: [0, 0.3, 1.2, 0.4], check: '3/4: hitch ring' }] }));
+  r = run('validate.mjs', glb, '--spec', spec);
+  assert.doesNotMatch(r.stdout, /DETAIL_SPEC|NO_DETAILS/);
+  assert.match(r.stdout, /details: 1 listed \(hitch\)/);
+});
+
+test('look --focus frames a point or a node with the whole model drawn; --eye renders from a socket', async () => {
+  const glb = path.join(tmp, 'wagon.glb');
+  let r = run('look.mjs', glb, '--focus', '0,0.5,0,0.3', '--view', 'front', '--out', path.join(tmp, 'focus.png'));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /bbox min \[-0\.30,0\.20,-0\.30\] max \[0\.30,0\.80,0\.30\]/);
+  assert.equal(run('look.mjs', glb, '--focus', 'nope', '--out', path.join(tmp, 'f2.png')).status, 1);
+  r = run('look.mjs', glb, '--eye', 'Socket_Hitch', '--out', path.join(tmp, 'eye.png'));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(fs.existsSync(path.join(tmp, 'eye.png')));
+  assert.equal(run('look.mjs', glb, '--eye', 'nope', '--out', path.join(tmp, 'e2.png')).status, 1);
+});

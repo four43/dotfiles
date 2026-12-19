@@ -103,6 +103,8 @@ h1 { font-family: var(--display); font-weight: 600; font-size: 26px; letter-spac
         <button class="chip" id="t-marks" aria-pressed="true">Sockets &amp; pivots</button>
         <button class="chip" id="t-bones" aria-pressed="false">Bones</button>
         <button class="chip" id="t-spin" aria-pressed="false">Turntable</button>
+        <button class="chip" id="t-wire" aria-pressed="false" title="Every triangle edge drawn over the surface">Wireframe</button>
+        <button class="chip" id="t-clay" aria-pressed="false" title="Plain grey surface, so shape and wireframe read without the texture">Clay</button>
         <button class="chip" id="t-uv" aria-pressed="false" title="Checker on the UVs: square cells = no stretch, readable letters = not mirrored. Magenta = no UVs">UV checker</button>
       </div>
       <div class="stats" id="stats"></div>
@@ -165,7 +167,8 @@ function resize() {
 new ResizeObserver(resize).observe(stageEl); resize();
 
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder); // files from optimize.mjs --meshopt
-const toggles = { marks: document.getElementById('t-marks'), bones: document.getElementById('t-bones'), spin: document.getElementById('t-spin'), uv: document.getElementById('t-uv') };
+const toggles = { marks: document.getElementById('t-marks'), bones: document.getElementById('t-bones'), spin: document.getElementById('t-spin'), uv: document.getElementById('t-uv'),
+  wire: document.getElementById('t-wire'), clay: document.getElementById('t-clay') };
 for (const b of Object.values(toggles)) b.addEventListener('click', () => { b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') === 'true' ? 'false' : 'true'); syncHelpers(); });
 const on = k => toggles[k].getAttribute('aria-pressed') === 'true';
 
@@ -181,13 +184,31 @@ const uvChecker = (() => {
   return { uv: new THREE.MeshStandardMaterial({ map: t, roughness: 0.9 }), none: new THREE.MeshBasicMaterial({ color: '#ff00ff' }) };
 })();
 
+// Wireframe: explicit line segments per mesh (material.wireframe draws garbage on non-indexed geometry), made on
+// first use, children of the mesh so they follow the clips. Skinned meshes bend on the GPU: they get material.wireframe.
+const clay = new THREE.MeshStandardMaterial({ color: '#c8c2b8', roughness: 0.9 });
+const wireMat = new THREE.LineBasicMaterial({ transparent: true, opacity: 0.28 });
+function wireOf(o) {
+  if (!o.userData.__wire) {
+    const w = new THREE.LineSegments(new THREE.WireframeGeometry(o.geometry), wireMat);
+    w.userData.helper = true; w.raycast = () => {}; o.add(w); o.userData.__wire = w;
+  }
+  return o.userData.__wire;
+}
 function syncHelpers() {
   if (!current) return;
-  current.root.traverse(o => {
-    if (!o.isMesh) return;
+  wireMat.color.set(cssColor('--fg'));
+  const wire = on('wire'), meshes = [];
+  current.root.traverse(o => { if (o.isMesh) meshes.push(o); });
+  for (const o of meshes) {
     o.userData.__mat ??= o.material;
-    o.material = on('uv') ? (o.geometry.attributes.uv ? uvChecker.uv : uvChecker.none) : o.userData.__mat;
-  });
+    o.material = on('uv') ? (o.geometry.attributes.uv ? uvChecker.uv : uvChecker.none) : on('clay') ? clay : o.userData.__mat;
+    for (const m of [o.material].flat()) { // push the surface back so the lines on it are not hidden
+      if (m.polygonOffset !== wire) { m.polygonOffset = wire; m.polygonOffsetFactor = m.polygonOffsetUnits = wire ? 1 : 0; m.needsUpdate = true; }
+    }
+    if (o.isSkinnedMesh) { for (const m of [o.material].flat()) m.wireframe = wire; }
+    else if (wire || o.userData.__wire) wireOf(o).visible = wire;
+  }
   current.helpers.forEach(h => (h.visible = on('marks')));
   current.bones.forEach(h => (h.visible = on('bones')));
   controls.autoRotate = on('spin');

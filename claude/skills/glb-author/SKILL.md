@@ -75,24 +75,31 @@ Rule: **assets follow glTF (+Y up, front +Z)** unless a game contract already sa
 Copy this checklist and track it:
 
 ```
-- [ ] 1 SPEC   decide the detail level (close-up / everyday / far) and whether it needs levels; look at reference art; write <name>.spec.json (numbers + visual checks) BEFORE any code
+- [ ] 0 GATHER the reference kit on disk and Read at full size: description, three-view, sections, numbers, style 3/4 (+ detail close-ups);
+               missing pieces -> stop and give the user the image-model prompts (references/reference-art.md, Stage 0)
+- [ ] 1 SPEC   decide the detail level (close-up / everyday / far) and whether it needs levels; crop each view, list its shape traits;
+               inventory every detail the reference shows (spec "details"); write <name>.spec.json (numbers + visual checks) BEFORE any code
 - [ ] 2 BUILD  Blender: <name>.blend.py from a template; bash $SKILL/blender/run.sh /abs/<name>.blend.py   (kit: <name>.model.mjs; node <name>.model.mjs)
                the build checks the master's topology ([master] lines) and stops on errors
 - [ ] 3 CHECK  node $SKILL/scripts/validate.mjs <name>.glb (and <name>_master.glb)   -> fix until PASS
 - [ ] 3b LODS  node $SKILL/scripts/lods.mjs <name>.glb   -> each level against lod0 on screen; Read look/<name>-lods.png; put the suggested distances in the spec
-- [ ] 4 LOOK   look.mjs <name>.glb --ref <reference image> (+ --sheet diag, + --sheet uv if textured, + --sheet anim per clip); Blender: also look/<name>-blender.png; Read every PNG
+- [ ] 4 LOOK   three-view: refsheet.py overlay on the side and top views; look.mjs <name>.glb --ref <reference image> (+ --sheet diag, + --sheet uv if textured, + --sheet anim per clip); Blender: also look/<name>-blender.png; Read every PNG
 - [ ] 5 JUDGE  answer each spec check Yes/No/Unclear citing a tile; fix Nos at node level; repeat 2-5
+- [ ] 5b DETAILS  per "details" entry: overlay --crop on each view, look --focus close-up (+ diag), its function check (--eye for a cockpit),
+               then the same on the game model; error table in cm against the drawing (references/details.md)
 - [ ] 6 Z-FIGHT  validate has no [Z_FIGHT]; then look --zoom <part> --tile 700 at every seam where two colours meet (paint lines, caps, tips, decals) and Read it
 - [ ] 7 OPTIMIZE  node $SKILL/scripts/optimize.mjs <name>.glb <name>.opt.glb --join [--meshopt] [--simplify 0.4 for an LOD]; validate the output
 - [ ] 8 HAND OFF  publish the showcase viewer, list kept WARNs with reasons, give the game-code snippet
 ```
 
 **Pass order:**
+0. **Gather:** the reference kit (step 0). No modelling without it.
 1. **Blockout:** parts, names, pivots, sockets and size.
-2. **Form and color.**
-3. **Clips.**
+2. **Form and color:** outlines traced and overlaid on the three-view.
+3. **Details:** every inventory item traced from the drawings, built with the recipes, checked one by one (`references/details.md`).
+4. **Clips.**
 
-For a small asset (under ~20 parts), build all three at once, then judge them in that order. For bigger ones, get the blockout's geo sheet right before adding detail.
+For a small asset (under ~20 parts), build passes 1, 2 and 4 at once, then judge them in that order; its details may be a short list. For bigger ones, get the blockout's geo sheet right before adding form, and the form's overlays right before details: a detail traced onto a wrong body moves when the body is fixed.
 
 **Loop caps:**
 - `validate` failures: loop freely, up to 5 builds per pass. The messages say exactly what to fix.
@@ -127,6 +134,10 @@ Write it in the spec as `"detail"` and derive `budget` from it; with levels, `bu
 
 Keep the reference image (concept art, a contact sheet, a screenshot of the game) as a file: step 4 renders the model beside it with `--ref`.
 
+**Gather first (step 0).** `references/reference-art.md` *Stage 0* lists the kit: a text description of the design and its style, a lined-up three-view, two or three cross-sections, the key numbers, a painted 3/4 view, and close-ups of the details that matter. When a piece is missing, stop and give the user the prompt for it.
+
+**Shape from a three-view, not from a painting.** When the shape matters (vehicles, characters, buildings), get an orthographic three-view of the design: top, side and front at one scale, cross-sections, and the key numbers. `references/reference-art.md` has the image-model prompt that produced one, the checks to run on it, and how to trace it into the build. Before writing code, crop each view, Read it at full size, and list its shape traits (profile lines, steps, cross-section shape, fillets) as spec checks. A painted 3/4 view only fixes the style; matched by eye, it gives a generic shape that passes every check.
+
 Use them to:
 - **Borrow proportions and part breakdown.** How many pieces, which parts are separate, what the silhouette emphasizes. Feed this into `size`, `nodes` and `checks`.
 - **Match a style.** If the game already uses a Kenney kit, match its scale, palette and level of detail.
@@ -160,6 +171,7 @@ Use them to:
 - `frame` is optional (defaults shown). For a game with its own convention set `front` (`+z` `-z` `+x` `-x`), `ground` (the y the model stands on) and `origin: "any"` (no bottom-center warning). validate measures grounding and `contacts` from `ground`. look turns the model so its front faces the FRONT tile and draws the grid at `ground`. Tile labels then mean the model's own front, left and so on. `--front -z` overrides it for one render.
 - `contacts` lists parts that must touch the ground (y=0, or `frame.ground`): wheels, feet, legs. The model-wide ground check passes if *anything* touches, so a wheel can float 5 mm unnoticed without this.
 - `tolerance` is a **fraction** of each axis (0.1 = ±10%). It can be one number or `[x, y, z]`, and is never tighter than 1 cm.
+- `details` is the inventory of small features (windows, doors, lights, hinges, tabs), each with the drawing regions it is checked against, where to look, and an optional function check. Format and fields in `references/details.md`; validate fails a malformed entry (`DETAIL_SPEC`) and warns `NO_DETAILS` on a close-up model without one.
 - `checks` are yes/no questions written **before** you render. Name the tile each one is judged from, and make each one observable.
 - Side tiles are mirror images of each other. The tile label says where the front is (`front is <-`), so phrase checks with "front end" and "back end", not screen left or right.
 - Undersides need `--view bottom`.
@@ -195,6 +207,7 @@ Blender's frame while building: **Z up, front faces −Y, +X is the model's left
 | `lods(master, out, name, tris=(…), cards=3, material, sockets=[…], keep=[…])` | the levels from a baked master, in one GLB (next section) |
 | `check_master(objs, open_ok=[])` | the topology checks on their own (bake_export runs them) |
 | `far_copy(ob, name, ratio)` + `export([far], path)` | a single decimated copy with the same UVs, clamped to the ground (a quick far model without the level pipeline) |
+| `frame_at` `rrect` `prism` `ring_prism` `boolean(ob, cutters, name, op)` `plane_fit` `flat_pane` | details cut into a finished skin: recessed windows, frames, flat panes of glass on a curve, grooves, slots (`references/details.md`) |
 
 Hierarchy for moving parts: build the meshes in place (world coordinates), make an empty at each joint, parent the mesh to it keeping its world placement (`child.matrix_parent_inverse = parent.matrix_world.inverted()`), animate the empty. See `signpost.blend.py`.
 
@@ -317,9 +330,13 @@ node $SKILL/scripts/look.mjs wagon.glb --zoom wheel_FL        # a part isolated 
 node $SKILL/scripts/look.mjs wagon.glb --view bottom,front     # geo sheet with just these views (front back left right top bottom 34 34back)
 node $SKILL/scripts/look.mjs wagon.glb --clip Walk --t 0.4    # any sheet, posed mid-clip
 node $SKILL/scripts/look.mjs plane.glb --zoom part_hull --tile 700   # bigger tiles (default 400 px) for big models and seam checks
+node $SKILL/scripts/look.mjs plane.glb --focus 0,0.7,-2.7,1.2 --view 34,front,top   # one detail in context: nothing hidden; a point (GLB metres, r) or a node
+node $SKILL/scripts/look.mjs plane.glb --eye Socket_Cockpit [--fov 75] [--pitch 5]  # the view from a socket toward the front, horizon and 10/20 deg-down lines
 ```
 
 PNGs go to `<glb dir>/look/`. **Read each one.** Each sheet is about 1.2k image tokens.
+
+**Overlay a three-view.** With an orthographic reference, overlay the side and top renders on it at the drawing's scale (`scripts/refsheet.py overlay`, see `references/reference-art.md`) and list every place the outlines part. For a detail, add `--crop x,y,w,h --zoom 5`: a whole-model overlay hides a 10 px error on a window. `--ref` side by side shrinks both until shape errors don't show.
 
 **Compare with the reference on the first render.** look.mjs uses neutral studio light: a model can pass every check and still look flat next to the art. Render with `--ref` and answer one question before any other: *does this look like it belongs in the reference?* Compare edge rounding, surface texture, shading in creases, and amount of detail. If not, the fix is usually the build method (Blender) or the detail level, not a tweak. Crop the reference to the matching object when it is a sheet of many.
 
@@ -392,7 +409,7 @@ node $SKILL/scripts/showcase.mjs --out <dir>/showcase --title "Farm animals" [--
 
 This builds an interactive viewer (`viewer/template.html`):
 - orbit the model and play each clip;
-- toggle socket/pivot markers, bones, a turntable and a UV checker (square cells = no stretch);
+- toggle socket/pivot markers, bones, a turntable, a wireframe (every triangle edge, to judge density and edge flow), a plain grey clay surface, and a UV checker (square cells = no stretch);
 - the validate verdict appears next to each model;
 - the spec's `title` and `description` become each model's name and note.
 
@@ -409,6 +426,10 @@ If the session has no Artifact tool, tell the user to open the `.html` locally i
 
 | Symptom | Fix |
 |---|---|
+| Proportions right but the shape is generic ("just an oval") | You matched a painting by eye. Get a three-view, trace its profile lines into pixel tables, overlay renders on it (`references/reference-art.md`) |
+| A detail the reference shows is missing (windscreen, door, lights) | No inventory: list every detail in the spec's `details` before modelling them, and check each one (`references/details.md`) |
+| Windows overlap, or sit too high or deep to see out of | Traced by eye from one view. Trace the corners from both views, fit flat panes (`lib.plane_fit` + `lib.flat_pane`), check with `overlay --crop` and `look --eye` |
+| Details squash or bend in the game model | The part carrying them was decimated. Keep it out of decimation; let the rest of the budget go |
 | Model looks flat or toy-like next to the reference | Plain shapes, flat colours, no bevels or baked shading. Build it in Blender, and check the detail level: a too-small budget forces it |
 | `[kit] "x" is the model's own name` | The root node already has the model's name; call the part `x_body` |
 | A level pops or looks wrong when it switches in | `lods.mjs` with the game's distances: raise that level's `tris`, or move the switch to the suggested distance |
@@ -448,3 +469,5 @@ If the session has no Artifact tool, tell the user to open the `.html` locally i
 | `references/kit-api.md` | You need an option not in the table above, morph targets, or raw glTF-Transform |
 | `references/gltf-rules.md` | Fixing a GLB not made with the kit, a validate code you don't understand, or UV mapping technique (seams, density, poles) |
 | `references/game-code.md` | Handing off: loading, sockets, AnimationMixer, cloning skinned models |
+| `references/reference-art.md` | Step 0: the reference kit to gather and the image-model prompts for it; checking a three-view, tracing it into the build, overlaying renders on it |
+| `references/details.md` | The details pass: the inventory format, tracing details from two views, Blender recipes (windows, flat panes, frames, grooves, slots), function checks, per-detail checks |

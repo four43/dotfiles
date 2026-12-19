@@ -1,5 +1,7 @@
 // Render a GLB to a labeled PNG sheet in headless Chromium (software WebGL, no GPU needed), then Read the PNG.
 // Usage: node look.mjs model.glb [--sheet geo|diag|uv|anim] [--clip Walk] [--frames 8] [--t 0.5] [--zoom nodeName]
+//                     [--focus node|x,y,z[,r]  (frame one feature in context: nothing hidden; a point is glTF metres, r = half-size)]
+//                     [--eye Socket_X [--fov 75] [--pitch 5]  (one tile seen from that socket toward the model's front: can a pilot/driver see out?)]
 //                     [--view front|back|left|right|top|bottom|34|34back  (geo: comma list)]  (left = model's left = +X) [--out file.png]
 //                     [--spec model.spec.json] [--front +z|-z|+x|-x] [--tile 400 (px per tile; 700+ for big models or detail)]
 //                     [--ref reference.png|jpg|webp  (puts the reference image, scaled to the sheet's height, left of the sheet)]
@@ -20,7 +22,7 @@ import { findSpec, frameOf, FRONTS } from './lib.mjs';
 const argv = process.argv.slice(2);
 const opt = k => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
 const file = argv.find((a, i) => !a.startsWith('--') && !(argv[i - 1] || '').startsWith('--'));
-if (!file || !fs.existsSync(file)) { console.error('usage: node look.mjs model.glb [--sheet geo|diag|uv|anim] [--clip name] [--frames 8] [--t sec] [--zoom node] [--view v] [--tile px] [--spec file] [--front +z|-z|+x|-x] [--ref image] [--out png]'); process.exit(2); }
+if (!file || !fs.existsSync(file)) { console.error('usage: node look.mjs model.glb [--sheet geo|diag|uv|anim] [--clip name] [--frames 8] [--t sec] [--zoom node] [--focus node|x,y,z[,r]] [--eye socket] [--view v] [--tile px] [--spec file] [--front +z|-z|+x|-x] [--ref image] [--out png]'); process.exit(2); }
 const ref = opt('ref');
 if (ref && !fs.existsSync(ref)) { console.error(`--ref ${ref}: no such file`); process.exit(2); }
 const name = path.basename(file, path.extname(file));
@@ -28,8 +30,8 @@ const frame = frameOf(findSpec(file, opt('spec'))?.spec);
 if (frame.errs.length) { console.error(`look: bad spec frame: ${frame.errs.join('; ')}`); process.exit(2); }
 const front = opt('front') ?? frame.front;
 if (!(front in FRONTS)) { console.error(`--front ${front}: use ${Object.keys(FRONTS).join(', ')}`); process.exit(2); }
-const L = { name, sheet: opt('sheet') || 'geo', clip: opt('clip'), t: opt('t') != null ? +opt('t') : undefined, frames: opt('frames') ? +opt('frames') : undefined, zoom: opt('zoom'), view: opt('view'), tile: opt('tile') ? +opt('tile') : undefined, level: opt('level') != null ? +opt('level') : undefined, front, turn: FRONTS[front], ground: frame.ground };
-const out = opt('out') || path.join(path.dirname(file), 'look', [name, L.level != null ? `lod${L.level}` : null, L.sheet, L.clip, L.zoom, opt('ref') ? 'ref' : null, L.t != null && L.sheet !== 'anim' ? `t${L.t}` : null].filter(Boolean).join('-') + '.png');
+const L = { name, sheet: opt('sheet') || 'geo', clip: opt('clip'), t: opt('t') != null ? +opt('t') : undefined, frames: opt('frames') ? +opt('frames') : undefined, zoom: opt('zoom'), focus: opt('focus'), eye: opt('eye'), fov: opt('fov'), pitch: opt('pitch'), view: opt('view'), tile: opt('tile') ? +opt('tile') : undefined, level: opt('level') != null ? +opt('level') : undefined, front, turn: FRONTS[front], ground: frame.ground };
+const out = opt('out') || path.join(path.dirname(file), 'look', [name, L.level != null ? `lod${L.level}` : null, L.sheet, L.clip, L.zoom, L.focus && 'focus-' + L.focus.replace(/[^\w.-]+/g, '_'), L.eye && 'eye-' + L.eye, opt('ref') ? 'ref' : null, L.t != null && L.sheet !== 'anim' ? `t${L.t}` : null].filter(Boolean).join('-') + '.png');
 
 const t0 = Date.now();
 const browser = await launch();
