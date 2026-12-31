@@ -59,3 +59,9 @@ function headphones-up() {
 function headphones-down() {
     sudo rfkill block bluetooth
 }
+
+# Record whatever is playing on the default output. Ctrl-C or q to stop.
+function listen() {
+    local out="${1:?usage: listen <file.opus>}"
+    ffmpeg -f pulse -i "$(pactl get-default-sink).monitor" -c:a libopus -b:a 160k "$out"
+}
